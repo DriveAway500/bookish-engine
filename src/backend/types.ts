@@ -1,0 +1,229 @@
+/** Types mirrored from the Rust IPC DTOs and serializable domain models. */
+
+export type ProjectPath = string;
+
+export type EntryKind = "File" | "Dir";
+
+export interface DirEntryDto {
+  path: ProjectPath;
+  kind: EntryKind;
+  size: number;
+  /** Unix timestamp in milliseconds. */
+  modified_ms: number;
+}
+
+export interface DirtySummary {
+  pending_writes: number;
+  in_flight: number;
+}
+
+export interface ProjectInfo {
+  path: string;
+  name: string;
+  branch: string | null;
+  tree: DirEntryDto[];
+  dirty: DirtySummary;
+}
+
+export interface PieceLayout {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  collapsed: boolean;
+}
+
+export interface Connection {
+  id: number;
+  from: ProjectPath;
+  to: ProjectPath;
+  label: string;
+}
+
+export interface ViewState {
+  pan_x: number;
+  pan_y: number;
+  zoom: number;
+}
+
+export interface CanvasMeta {
+  folder: ProjectPath;
+  schema_version: number;
+  /** JSON representation of Rust's BTreeMap<ProjectPath, PieceLayout>. */
+  pieces: Record<ProjectPath, PieceLayout>;
+  connections: Connection[];
+  view_state: ViewState;
+}
+
+export type CommitIdValue = string;
+
+export interface Author {
+  name: string;
+  email: string;
+}
+
+export interface CommitInfo {
+  id: CommitIdValue;
+  short_id: string;
+  message: string;
+  author: Author;
+  /** Unix timestamp in seconds. */
+  timestamp: number;
+}
+
+export interface GitStatus {
+  branch: string | null;
+  modified: ProjectPath[];
+  added: ProjectPath[];
+  deleted: ProjectPath[];
+  untracked: ProjectPath[];
+}
+
+export interface PieceMove {
+  path: ProjectPath;
+  from: [number, number];
+  to: [number, number];
+}
+
+export interface CanvasDiff {
+  added_pieces: ProjectPath[];
+  removed_pieces: ProjectPath[];
+  moved: PieceMove[];
+  connections_added: Connection[];
+  connections_removed: Connection[];
+}
+
+export interface FileDiff {
+  path: ProjectPath;
+  textual: string;
+  canvas: CanvasDiff | null;
+}
+
+export interface DiffResult {
+  files: FileDiff[];
+}
+
+export interface BlameLine {
+  line_number: number;
+  commit: CommitIdValue;
+  author: Author;
+  timestamp: number;
+  content: string;
+}
+
+export interface LineRange {
+  start: number;
+  end: number;
+}
+
+export interface PushReport {
+  updated: boolean;
+  commits_pushed: number;
+}
+
+export interface PullReport {
+  updated: boolean;
+  commits_pulled: number;
+  conflicts: ProjectPath[];
+}
+
+export type ExportSource =
+  | { type: "folder"; folder: ProjectPath }
+  | { type: "explicit_order"; paths: ProjectPath[] };
+
+export interface ExportOptions {
+  source: ExportSource;
+  include_toc?: boolean;
+  number_chapters?: boolean;
+  /** Absolute output path on the machine running the desktop application. */
+  output: string;
+}
+
+export type ExportWarning =
+  | { kind: "missing_document"; path: ProjectPath }
+  | { kind: "empty_canvas"; path: ProjectPath };
+
+export interface ExportReport {
+  documents: number;
+  total_bytes: number;
+  warnings: ExportWarning[];
+}
+
+export interface ReconcileReport {
+  scanned: number;
+  drift_resolved: number;
+  conflicts: number;
+}
+
+export type ConflictKind = "DirtyVsExternal" | "DeletedExternally";
+export type ExternalKind = "Modified" | "Created" | "Removed";
+
+export interface FileSavedEvent {
+  type: "file_saved";
+  path: ProjectPath;
+}
+
+export interface ExternalChangeEvent {
+  type: "external_change";
+  path: ProjectPath;
+  kind: ExternalKind;
+}
+
+export interface FileConflictEvent {
+  type: "conflict";
+  path: ProjectPath;
+  kind: ConflictKind;
+}
+
+export interface DirtyChangedEvent {
+  type: "dirty_changed";
+  count: number;
+}
+
+export interface UncommittedChangedEvent {
+  type: "uncommitted_changed";
+  count: number;
+}
+
+export interface TreeChangedEvent {
+  type: "tree_changed";
+}
+
+export type DomainEvent =
+  | FileSavedEvent
+  | ExternalChangeEvent
+  | FileConflictEvent
+  | DirtyChangedEvent
+  | UncommittedChangedEvent
+  | TreeChangedEvent;
+
+export interface BackendEventMap {
+  "file:saved": FileSavedEvent;
+  "file:external-change": ExternalChangeEvent;
+  "file:conflict": FileConflictEvent;
+  "project:dirty-changed": DirtyChangedEvent;
+  "project:uncommitted-changed": UncommittedChangedEvent;
+  "project:tree-changed": TreeChangedEvent;
+}
+
+export type BackendEventName = keyof BackendEventMap;
+export type BackendEventHandler<K extends BackendEventName> = (
+  payload: BackendEventMap[K],
+) => void;
+
+export type MosaicErrorCode =
+  | "IO"
+  | "INVALID_PATH"
+  | "INVALID_METADATA"
+  | "GIT"
+  | "CONFLICT"
+  | "NOT_A_PROJECT"
+  | "AUTH_REQUIRED"
+  | "EXPORT"
+  | "INTERNAL";
+
+export interface MosaicErrorPayload {
+  code: MosaicErrorCode;
+  message: string;
+  details: Record<string, unknown> | null;
+}
