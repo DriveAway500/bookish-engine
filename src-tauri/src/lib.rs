@@ -13,7 +13,9 @@ pub fn run() {
     let (events_tx, events_rx) = tokio::sync::broadcast::channel(256);
     let app_state = AppState::new(events_tx);
 
-    let builder = tauri::Builder::default().manage(app_state);
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())  
+        .manage(app_state);
     let builder = register_commands(builder);
 
     builder

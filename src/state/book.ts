@@ -52,6 +52,8 @@ interface BookState {
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined;
 let saveChain: Promise<void> = Promise.resolve();
+/** Assigned while the store is created; lets lifecycle hooks flush a pending book.json write. */
+let flushPersistFn: () => Promise<void> = async () => undefined;
 
 export const useBookStore = create<BookState>()(
   devtools(
@@ -75,7 +77,7 @@ export const useBookStore = create<BookState>()(
         if (saveTimer) { clearTimeout(saveTimer); saveTimer = undefined; saveChain = saveChain.then(writeNow); }
         await saveChain;
       };
-      (useBookStore as unknown as { flushPersist?: () => Promise<void> }).flushPersist = flushPersist;
+      flushPersistFn = flushPersist;
 
       return {
         readingOrder: [], draftOrder: null, includeToc: true, numberChapters: true,
@@ -151,7 +153,7 @@ export const useBookStore = create<BookState>()(
   ),
 );
 
-onBeforeProjectClose(async () => { await (useBookStore as unknown as { flushPersist?: () => Promise<void> }).flushPersist?.(); });
+onBeforeProjectClose(async () => { await flushPersistFn(); });
 onProjectClosed(() => {
   clearTimeout(saveTimer);
   useBookStore.setState({ readingOrder: [], draftOrder: null, docs: {}, loaded: false });
