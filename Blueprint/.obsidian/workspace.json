@@ -116,9 +116,21 @@
               "icon": "lucide-file",
               "title": "Front-Doc"
             }
+          },
+          {
+            "id": "5c16079b1138a867",
+            "type": "leaf",
+            "state": {
+              "type": "image",
+              "state": {
+                "file": "Frontend/UI Example.svg"
+              },
+              "icon": "lucide-image",
+              "title": "UI Example"
+            }
           }
         ],
-        "currentTab": 7
+        "currentTab": 8
       }
     ],
     "direction": "vertical"
@@ -285,18 +297,20 @@
       "bases:Create new base": false
     }
   },
-  "active": "32c238ab7973528b",
+  "active": "5c16079b1138a867",
   "lastOpenFiles": [
-    "Frontend/UI Example.svg",
+    "Backend/Prompt.md",
+    "Backend/Module Internal Architecture.md",
+    "Backend/Docs/Backend-Doc.md",
     "Frontend/Docs/Front-Doc.md",
+    "Backend/Docs",
+    "Frontend/UI Example.svg",
     "Frontend/Docs",
     "Frontend/UI Detail.md",
     "About Mosaic.md",
     "Frontend/Bridge.md",
     "Backend/Info.md",
-    "Backend/Module Internal Architecture.md",
     "Untitled 1.md",
-    "Backend/Prompts.md",
     "Frontend",
     "Backend/Module Architecture.md",
     "Backend"

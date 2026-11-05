@@ -1,142 +1,153 @@
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use super::{ExportOrdering, ExportSource, ExportWarning};
+use crate::modules::canvas::PieceLayout;
 use crate::modules::error::MosaicResult;
 use crate::modules::paths::ProjectPath;
 use crate::modules::store::ProjectState;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
-#[derive(Clone, Debug)]
-pub enum ExportSource {
-    Folder(ProjectPath),
-    ExplicitOrder(Vec<ProjectPath>),
+type Key = (OrdF64, OrdF64, ProjectPath);
+
+/// Total-ordered f64 (canvas numbers are validated finite).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct OrdF64(f64);
+impl Eq for OrdF64 {}
+impl PartialOrd for OrdF64 {
+    fn partial_cmp(&self, o: &Self) -> Option<Ordering> {
+        Some(self.cmp(o))
+    }
+}
+impl Ord for OrdF64 {
+    fn cmp(&self, o: &Self) -> Ordering {
+        self.0.total_cmp(&o.0)
+    }
 }
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-#[serde(tag = "kind", content = "path", rename_all = "snake_case")]
-pub enum ExportWarning {
-    MissingDocument(ProjectPath),
-    EmptyCanvas(ProjectPath),
+fn key(path: &ProjectPath, l: &PieceLayout) -> Key {
+    (OrdF64(l.y), OrdF64(l.x), path.clone())
 }
 
+/// Decides which documents are exported and in what order.
 pub fn resolve_order(
     state: &ProjectState,
     source: &ExportSource,
+    ordering: ExportOrdering,
 ) -> MosaicResult<(Vec<ProjectPath>, Vec<ExportWarning>)> {
+    let mut warnings = Vec::new();
     match source {
         ExportSource::ExplicitOrder(paths) => {
-            let warnings = paths.iter().filter(|path| !state.contains(path))
-                .cloned().map(ExportWarning::MissingDocument).collect();
-            Ok((paths.clone(), warnings))
+            let mut out = Vec::new();
+            for p in paths {
+                if state.read_file(p).is_some() {
+                    out.push(p.clone());
+                } else {
+                    warnings.push(ExportWarning::MissingDocument { path: p.clone() });
+                }
+            }
+            Ok((out, warnings))
         }
         ExportSource::Folder(folder) => {
-            let Some(canvas) = state.get_canvas(folder) else {
-                return Ok((Vec::new(), vec![ExportWarning::EmptyCanvas(folder.clone())]));
+            let meta = state.load_canvas(folder)?;
+            let mut nodes: Vec<(ProjectPath, PieceLayout)> = Vec::new();
+            for (path, layout) in &meta.pieces {
+                if path.extension() != Some("md") {
+                    warnings.push(ExportWarning::SkippedNonMarkdown { path: path.clone() });
+                } else if state.read_file(path).is_none() {
+                    warnings.push(ExportWarning::MissingDocument { path: path.clone() });
+                } else {
+                    nodes.push((path.clone(), *layout));
+                }
+            }
+            if nodes.is_empty() {
+                warnings.push(ExportWarning::EmptyCanvas {
+                    path: folder.clone(),
+                });
+                return Ok((Vec::new(), warnings));
+            }
+            let ordered = match ordering {
+                ExportOrdering::Alphabetical => {
+                    let mut v: Vec<ProjectPath> = nodes.into_iter().map(|(p, _)| p).collect();
+                    v.sort();
+                    v
+                }
+                ExportOrdering::Spatial => {
+                    let mut v: Vec<Key> = nodes.iter().map(|(p, l)| key(p, l)).collect();
+                    v.sort();
+                    v.into_iter().map(|k| k.2).collect()
+                }
+                ExportOrdering::Connections => {
+                    let edges: Vec<(ProjectPath, ProjectPath)> = meta
+                        .connections
+                        .iter()
+                        .map(|c| (c.from.clone(), c.to.clone()))
+                        .collect();
+                    topo(&nodes, &edges, &mut warnings)
+                }
             };
-            let pieces: BTreeSet<_> = canvas.pieces()
-                .filter(|path| state.contains(path))
-                .cloned().collect();
-            if pieces.is_empty() {
-                return Ok((Vec::new(), vec![ExportWarning::EmptyCanvas(folder.clone())]));
-            }
-
-            let mut adjacency: HashMap<ProjectPath, Vec<ProjectPath>> = HashMap::new();
-            for connection in canvas.connections() {
-                if pieces.contains(&connection.from) && pieces.contains(&connection.to) {
-                    adjacency.entry(connection.from.clone()).or_default().push(connection.to.clone());
-                }
-            }
-            for targets in adjacency.values_mut() {
-                targets.sort();
-                targets.dedup();
-            }
-
-            let mut indegree: HashMap<ProjectPath, usize> = pieces
-                .iter()
-                .cloned()
-                .map(|path| (path, 0))
-                .collect();
-            let mut undirected: HashMap<ProjectPath, Vec<ProjectPath>> = pieces
-                .iter()
-                .cloned()
-                .map(|path| (path, Vec::new()))
-                .collect();
-            for (from, targets) in &adjacency {
-                for to in targets {
-                    *indegree.entry(to.clone()).or_default() += 1;
-                    undirected.entry(from.clone()).or_default().push(to.clone());
-                    undirected.entry(to.clone()).or_default().push(from.clone());
-                }
-            }
-
-            let mut roots: Vec<_> = indegree
-                .iter()
-                .filter(|(_, degree)| **degree == 0)
-                .map(|(path, _)| path.clone())
-                .collect();
-            roots.sort();
-            let reachable = reachable_from_roots(&roots, &adjacency);
-            let mut ready: VecDeque<_> = roots.into_iter().collect();
-            let mut ordered = Vec::with_capacity(pieces.len());
-            while let Some(path) = ready.pop_front() {
-                ordered.push(path.clone());
-                if let Some(targets) = adjacency.get(&path) {
-                    for target in targets {
-                        if let Some(degree) = indegree.get_mut(target) {
-                            *degree = degree.saturating_sub(1);
-                            if *degree == 0 {
-                                ready.push_back(target.clone());
-                            }
-                        }
-                    }
-                }
-            }
-
-            let disconnected = component_count(&pieces, &undirected) > 1;
-            if disconnected || ordered.len() != pieces.len() || reachable.len() != pieces.len() {
-                Ok((pieces.into_iter().collect(), Vec::new()))
-            } else {
-                Ok((ordered, Vec::new()))
-            }
+            Ok((ordered, warnings))
         }
     }
 }
 
-
-fn component_count(
-    pieces: &BTreeSet<ProjectPath>,
-    neighbors: &HashMap<ProjectPath, Vec<ProjectPath>>,
-) -> usize {
-    let mut visited = HashSet::new();
-    let mut components = 0;
-    for path in pieces {
-        if !visited.insert(path.clone()) {
+/// Kahn's algorithm; ties and components by `(y, x, path)`; cycles are cut at
+/// the smallest remaining piece and reported.
+fn topo(
+    nodes: &[(ProjectPath, PieceLayout)],
+    edges: &[(ProjectPath, ProjectPath)],
+    warnings: &mut Vec<ExportWarning>,
+) -> Vec<ProjectPath> {
+    let keys: HashMap<&ProjectPath, Key> = nodes.iter().map(|(p, l)| (p, key(p, l))).collect();
+    let mut indeg: HashMap<&ProjectPath, usize> = nodes.iter().map(|(p, _)| (p, 0)).collect();
+    let mut out_edges: HashMap<&ProjectPath, Vec<&ProjectPath>> = HashMap::new();
+    let mut seen: HashSet<(&ProjectPath, &ProjectPath)> = HashSet::new();
+    for (a, b) in edges {
+        if a == b || !keys.contains_key(a) || !keys.contains_key(b) || !seen.insert((a, b)) {
             continue;
         }
-        components += 1;
-        let mut stack = vec![path.clone()];
-        while let Some(current) = stack.pop() {
-            if let Some(next) = neighbors.get(&current) {
-                for neighbor in next {
-                    if visited.insert(neighbor.clone()) {
-                        stack.push(neighbor.clone());
+        if let Some(d) = indeg.get_mut(b) {
+            *d += 1;
+        }
+        out_edges.entry(a).or_default().push(b);
+    }
+    let mut ready: BTreeSet<Key> = BTreeSet::new();
+    let mut remaining: BTreeSet<Key> = BTreeSet::new();
+    for (p, _) in nodes {
+        if let Some(k) = keys.get(p) {
+            remaining.insert(k.clone());
+            if indeg.get(p) == Some(&0) {
+                ready.insert(k.clone());
+            }
+        }
+    }
+    let mut result = Vec::with_capacity(nodes.len());
+    while !remaining.is_empty() {
+        let next = match ready.pop_first() {
+            Some(k) => k,
+            None => match remaining.first().cloned() {
+                Some(k) => {
+                    warnings.push(ExportWarning::CycleBroken { path: k.2.clone() });
+                    k
+                }
+                None => break,
+            },
+        };
+        remaining.remove(&next);
+        ready.remove(&next);
+        let path = next.2;
+        if let Some(outs) = out_edges.get(&path) {
+            for to in outs {
+                if let (Some(d), Some(k)) = (indeg.get_mut(to), keys.get(to)) {
+                    if *d > 0 {
+                        *d -= 1;
+                    }
+                    if *d == 0 && remaining.contains(k) {
+                        ready.insert(k.clone());
                     }
                 }
             }
         }
+        result.push(path);
     }
-    components
+    result
 }
-
-fn reachable_from_roots(
-    roots: &[ProjectPath],
-    adjacency: &HashMap<ProjectPath, Vec<ProjectPath>>,
-) -> HashSet<ProjectPath> {
-    let mut seen = HashSet::new();
-    let mut stack = roots.to_vec();
-    while let Some(node) = stack.pop() {
-        if !seen.insert(node.clone()) { continue; }
-        if let Some(children) = adjacency.get(&node) {
-            stack.extend(children.iter().cloned());
-        }
-    }
-    seen
-}
-

@@ -131,8 +131,12 @@ export type ExportSource =
   | { type: "folder"; folder: ProjectPath }
   | { type: "explicit_order"; paths: ProjectPath[] };
 
+export type ExportOrdering = "connections" | "spatial" | "alphabetical";
+
 export interface ExportOptions {
   source: ExportSource;
+  /** Folder sources only. Defaults to "connections" (arrows mean "next"). */
+  ordering?: ExportOrdering;
   include_toc?: boolean;
   number_chapters?: boolean;
   /** Absolute output path on the machine running the desktop application. */
@@ -141,7 +145,9 @@ export interface ExportOptions {
 
 export type ExportWarning =
   | { kind: "missing_document"; path: ProjectPath }
-  | { kind: "empty_canvas"; path: ProjectPath };
+  | { kind: "empty_canvas"; path: ProjectPath }
+  | { kind: "skipped_non_markdown"; path: ProjectPath }
+  | { kind: "cycle_broken"; path: ProjectPath };
 
 export interface ExportReport {
   documents: number;
@@ -175,6 +181,19 @@ export interface FileConflictEvent {
   kind: ConflictKind;
 }
 
+export type SaveFailureKind =
+  | "write_failed"
+  | "drift_detected"
+  | "operation_failed"
+  | "cancelled";
+
+export interface FileSaveFailedEvent {
+  type: "save_failed";
+  path: ProjectPath | null;
+  kind: SaveFailureKind;
+  message: string;
+}
+
 export interface DirtyChangedEvent {
   type: "dirty_changed";
   count: number;
@@ -191,6 +210,7 @@ export interface TreeChangedEvent {
 
 export type DomainEvent =
   | FileSavedEvent
+  | FileSaveFailedEvent
   | ExternalChangeEvent
   | FileConflictEvent
   | DirtyChangedEvent
@@ -199,11 +219,14 @@ export type DomainEvent =
 
 export interface BackendEventMap {
   "file:saved": FileSavedEvent;
+  "file:save-failed": FileSaveFailedEvent;
   "file:external-change": ExternalChangeEvent;
   "file:conflict": FileConflictEvent;
   "project:dirty-changed": DirtyChangedEvent;
   "project:uncommitted-changed": UncommittedChangedEvent;
   "project:tree-changed": TreeChangedEvent;
+  /** The event queue overflowed: reload tree, dirty summary and open files. */
+  "project:resync": null;
 }
 
 export type BackendEventName = keyof BackendEventMap;
@@ -220,10 +243,35 @@ export type MosaicErrorCode =
   | "NOT_A_PROJECT"
   | "AUTH_REQUIRED"
   | "EXPORT"
+  | "NOT_FOUND"
+  | "ALREADY_EXISTS"
+  | "UNSUPPORTED"
+  | "NO_PROJECT_OPEN"
   | "INTERNAL";
 
 export interface MosaicErrorPayload {
   code: MosaicErrorCode;
   message: string;
   details: Record<string, unknown> | null;
+}
+
+/** Result of `file_snapshot`: content plus sync flags. */
+export interface FileDto {
+  path: ProjectPath;
+  content: string;
+  on_disk_hash: string | null;
+  dirty: boolean;
+  conflicted: boolean;
+  read_only: boolean;
+}
+
+export type ConflictResolution = "keep_mine" | "take_theirs";
+
+export interface RecentProject {
+  path: string;
+  name: string;
+  /** Unix timestamp in milliseconds. */
+  last_opened_ms: number;
+  /** False when the folder no longer exists. */
+  exists: boolean;
 }

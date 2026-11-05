@@ -1,82 +1,396 @@
-use crate::modules::paths::ProjectPath;
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::migrate::migrate;
+use crate::modules::error::{MosaicError, MosaicResult};
+use crate::modules::paths::ProjectPath;
+
+/// Schema version written by [`CanvasMeta::to_json`].
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+/// Maximum length (in chars) of a connection label.
+pub const MAX_LABEL_CHARS: usize = 500;
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CanvasMeta {
-    pub folder: ProjectPath,
-    pub schema_version: u32,
-    #[serde(default)]
-    pub pieces: BTreeMap<ProjectPath, PieceLayout>,
-    #[serde(default)]
-    pub connections: Vec<Connection>,
-    #[serde(default)]
-    pub view_state: ViewState,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Position, size and collapsed state of a piece on the canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PieceLayout {
+    /// X position.
     pub x: f64,
+    /// Y position.
     pub y: f64,
+    /// Width (> 0).
     pub w: f64,
+    /// Height (> 0).
     pub h: f64,
-    #[serde(default)]
+    /// Collapsed flag.
     pub collapsed: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Labeled arrow between two pieces. `id` is JS-safe (< 2^53).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
+    /// Unique id within the canvas.
     pub id: u64,
+    /// Source piece (root-relative).
     pub from: ProjectPath,
+    /// Target piece (root-relative).
     pub to: ProjectPath,
-    #[serde(default)]
+    /// Free-form label (may be empty).
     pub label: String,
 }
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// Pan and zoom of the canvas viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct ViewState {
-    #[serde(default)]
+    /// Horizontal pan.
     pub pan_x: f64,
-    #[serde(default)]
+    /// Vertical pan.
     pub pan_y: f64,
-    #[serde(default = "default_zoom")]
+    /// Zoom factor (> 0).
     pub zoom: f64,
 }
 
 impl Default for ViewState {
     fn default() -> Self {
-        Self { pan_x: 0.0, pan_y: 0.0, zoom: 1.0 }
+        Self {
+            pan_x: 0.0,
+            pan_y: 0.0,
+            zoom: 1.0,
+        }
     }
 }
 
-fn default_zoom() -> f64 {
-    1.0
+/// In-memory (and IPC) canvas metadata; paths are root-relative.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CanvasMeta {
+    /// Canvas folder (root-relative).
+    pub folder: ProjectPath,
+    /// Schema version.
+    pub schema_version: u32,
+    /// Piece layouts keyed by file path.
+    pub pieces: BTreeMap<ProjectPath, PieceLayout>,
+    /// Arrows between pieces.
+    pub connections: Vec<Connection>,
+    /// Viewport.
+    pub view_state: ViewState,
+}
+
+// ---- on-disk format (private) -------------------------------------------------
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CanvasFileV1 {
+    schema_version: u32,
+    pieces: BTreeMap<String, PieceLayout>,
+    connections: Vec<ConnectionFileV1>,
+    view_state: ViewStateFileV1,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ConnectionFileV1 {
+    id: u64,
+    from: String,
+    to: String,
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewStateFileV1 {
+    pan_x: f64,
+    pan_y: f64,
+    zoom: f64,
+}
+
+fn sort_keys(v: Value) -> Value {
+    match v {
+        Value::Object(map) => {
+            let mut entries: Vec<(String, Value)> = map.into_iter().collect();
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut out = serde_json::Map::new();
+            for (k, val) in entries {
+                out.insert(k, sort_keys(val));
+            }
+            Value::Object(out)
+        }
+        Value::Array(a) => Value::Array(a.into_iter().map(sort_keys).collect()),
+        other => other,
+    }
 }
 
 impl CanvasMeta {
-    pub fn from_json(bytes: &[u8], folder: ProjectPath) -> crate::modules::error::MosaicResult<Self> {
-        super::migrate::from_json(bytes, folder)
+    /// Empty canvas for `folder` with zoom 1.
+    pub fn new(folder: ProjectPath) -> Self {
+        Self {
+            folder,
+            schema_version: CURRENT_SCHEMA_VERSION,
+            pieces: BTreeMap::new(),
+            connections: Vec::new(),
+            view_state: ViewState::default(),
+        }
     }
 
-    pub fn to_json(&self) -> crate::modules::error::MosaicResult<Vec<u8>> {
-        let mut current = self.clone();
-        current.schema_version = CURRENT_SCHEMA_VERSION;
-        serde_json::to_vec(&current).map_err(|error| crate::modules::error::MosaicError::InvalidMetadata {
-            folder: self.folder.as_path().to_path_buf(),
-            reason: error.to_string(),
-        })
+    pub(super) fn invalid(folder: &ProjectPath, reason: impl Into<String>) -> MosaicError {
+        MosaicError::InvalidMetadata {
+            folder: folder.as_path().to_path_buf(),
+            reason: reason.into(),
+        }
     }
 
-    pub fn validate(&self, exists: &dyn Fn(&ProjectPath) -> bool) -> crate::modules::error::MosaicResult<()> {
-        super::validate::validate(self, exists)
+    /// Parses an on-disk metadata file, migrating older versions. `folder`
+    /// replaces any folder information and anchors the relative piece paths.
+    pub fn from_json(bytes: &[u8], folder: ProjectPath) -> MosaicResult<Self> {
+        let value: Value = serde_json::from_slice(bytes)
+            .map_err(|e| Self::invalid(&folder, format!("malformed JSON: {e}")))?;
+        let value = migrate(value, &folder)?;
+        let file: CanvasFileV1 = serde_json::from_value(value)
+            .map_err(|e| Self::invalid(&folder, format!("unexpected structure: {e}")))?;
+
+        let rel = |s: &str| -> MosaicResult<ProjectPath> {
+            let p = ProjectPath::new(s)
+                .map_err(|e| Self::invalid(&folder, format!("bad piece path {s:?}: {e}")))?;
+            Ok(folder.join(&p))
+        };
+        let mut pieces = BTreeMap::new();
+        for (k, v) in file.pieces {
+            pieces.insert(rel(&k)?, v);
+        }
+        let mut connections = Vec::with_capacity(file.connections.len());
+        for c in file.connections {
+            connections.push(Connection {
+                id: c.id,
+                from: rel(&c.from)?,
+                to: rel(&c.to)?,
+                label: c.label,
+            });
+        }
+        let meta = CanvasMeta {
+            folder,
+            schema_version: CURRENT_SCHEMA_VERSION,
+            pieces,
+            connections,
+            view_state: ViewState {
+                pan_x: file.view_state.pan_x,
+                pan_y: file.view_state.pan_y,
+                zoom: file.view_state.zoom,
+            },
+        };
+        meta.validate()?;
+        Ok(meta)
     }
 
+    /// Deterministic, human-readable serialization (sorted keys, pretty, LF,
+    /// trailing newline). Piece paths are written relative to the folder.
+    pub fn to_json(&self) -> MosaicResult<Vec<u8>> {
+        let rel = |p: &ProjectPath| -> MosaicResult<String> {
+            p.strip_prefix(&self.folder)
+                .filter(|r| !r.is_root())
+                .map(|r| r.to_string_lossy().into_owned())
+                .ok_or_else(|| {
+                    Self::invalid(
+                        &self.folder,
+                        format!("piece {p} is outside the canvas folder"),
+                    )
+                })
+        };
+        let mut pieces = BTreeMap::new();
+        for (k, v) in &self.pieces {
+            pieces.insert(rel(k)?, *v);
+        }
+        let mut conns: Vec<&Connection> = self.connections.iter().collect();
+        conns.sort_by_key(|c| c.id);
+        let mut connections = Vec::with_capacity(conns.len());
+        for c in conns {
+            connections.push(ConnectionFileV1 {
+                id: c.id,
+                from: rel(&c.from)?,
+                to: rel(&c.to)?,
+                label: c.label.clone(),
+            });
+        }
+        let file = CanvasFileV1 {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            pieces,
+            connections,
+            view_state: ViewStateFileV1 {
+                pan_x: self.view_state.pan_x,
+                pan_y: self.view_state.pan_y,
+                zoom: self.view_state.zoom,
+            },
+        };
+        let value = serde_json::to_value(&file)
+            .map_err(|e| Self::invalid(&self.folder, format!("serialization failed: {e}")))?;
+        let mut out = serde_json::to_vec_pretty(&sort_keys(value))
+            .map_err(|e| Self::invalid(&self.folder, format!("serialization failed: {e}")))?;
+        out.push(b'\n');
+        Ok(out)
+    }
+
+    /// Pieces whose files do not exist according to `exists`.
+    pub fn dangling(&self, exists: &dyn Fn(&ProjectPath) -> bool) -> Vec<ProjectPath> {
+        self.pieces.keys().filter(|p| !exists(p)).cloned().collect()
+    }
+
+    /// Iterator over piece paths in path order.
     pub fn pieces(&self) -> impl Iterator<Item = &ProjectPath> {
         self.pieces.keys()
     }
 
+    /// Connections in stored order.
     pub fn connections(&self) -> &[Connection] {
         &self.connections
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn p(s: &str) -> ProjectPath {
+        ProjectPath::new(s).expect("path")
+    }
+
+    fn sample() -> CanvasMeta {
+        let mut m = CanvasMeta::new(p("characters"));
+        m.pieces.insert(
+            p("characters/john.md"),
+            PieceLayout {
+                x: 0.0,
+                y: 0.0,
+                w: 320.0,
+                h: 240.0,
+                collapsed: false,
+            },
+        );
+        m.pieces.insert(
+            p("characters/anna.md"),
+            PieceLayout {
+                x: 400.0,
+                y: 10.5,
+                w: 320.0,
+                h: 240.0,
+                collapsed: true,
+            },
+        );
+        m.connections.push(Connection {
+            id: 2,
+            from: p("characters/anna.md"),
+            to: p("characters/john.md"),
+            label: String::new(),
+        });
+        m.connections.push(Connection {
+            id: 1,
+            from: p("characters/john.md"),
+            to: p("characters/anna.md"),
+            label: "sister".into(),
+        });
+        m
+    }
+
+    #[test]
+    fn round_trip_and_deterministic_bytes() {
+        let m = sample();
+        let a = m.to_json().expect("json");
+        let b = m.to_json().expect("json");
+        assert_eq!(a, b);
+        assert!(a.ends_with(b"\n") && !a.contains(&b'\r'));
+        let text = String::from_utf8(a.clone()).expect("utf8");
+        assert!(text.contains("\"john.md\"") && !text.contains("characters/john.md"));
+        let back = CanvasMeta::from_json(&a, p("characters")).expect("parse");
+        let mut expected = m.clone();
+        expected.connections.sort_by_key(|c| c.id);
+        assert_eq!(back, expected);
+        assert_eq!(back.to_json().expect("json"), a);
+    }
+
+    #[test]
+    fn folder_rename_does_not_invalidate_file() {
+        let bytes = sample().to_json().expect("json");
+        let moved = CanvasMeta::from_json(&bytes, p("book/people")).expect("parse");
+        assert!(moved.pieces.contains_key(&p("book/people/john.md")));
+        assert_eq!(moved.folder, p("book/people"));
+    }
+
+    #[test]
+    fn rejects_invalid_values() {
+        let mut m = sample();
+        m.pieces.get_mut(&p("characters/john.md")).expect("p").x = f64::NAN;
+        assert!(m.validate().is_err());
+        let mut m = sample();
+        m.pieces.get_mut(&p("characters/john.md")).expect("p").w = f64::INFINITY;
+        assert!(m.validate().is_err());
+        let mut m = sample();
+        m.pieces.get_mut(&p("characters/john.md")).expect("p").h = 0.0;
+        assert!(m.validate().is_err());
+        let mut m = sample();
+        m.connections[0].from = p("characters/ghost.md");
+        assert!(m.validate().is_err());
+        let mut m = sample();
+        m.connections[0].id = m.connections[1].id;
+        assert!(m.validate().is_err());
+        let mut m = sample();
+        m.view_state.zoom = 0.0;
+        assert!(m.validate().is_err());
+        let mut m = sample();
+        m.connections[0].label = "x".repeat(501);
+        assert!(m.validate().is_err());
+        assert!(sample().validate().is_ok(), "empty label is accepted");
+    }
+
+    #[test]
+    fn migrates_v0() {
+        let v0 = br#"{"pieces":{"a.md":{"x":1,"y":2,"w":10,"h":10,"collapsed":false},
+            "b.md":{"x":1,"y":2,"w":10,"h":10,"collapsed":false}},
+            "connections":[{"from":"a.md","to":"b.md","label":"l"},{"from":"b.md","to":"a.md"}]}"#;
+        let m = CanvasMeta::from_json(v0, p("c")).expect("migrate");
+        assert_eq!(m.schema_version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(
+            m.connections.iter().map(|c| c.id).collect::<Vec<_>>(),
+            [1, 2]
+        );
+        assert_eq!(m.view_state, ViewState::default());
+        assert_eq!(m.connections[1].label, "");
+    }
+
+    #[test]
+    fn future_and_malformed_rejected() {
+        let future = br#"{"schemaVersion":2,"pieces":{},"connections":[],"viewState":{"panX":0,"panY":0,"zoom":1}}"#;
+        assert!(matches!(
+            CanvasMeta::from_json(future, p("c")),
+            Err(MosaicError::InvalidMetadata { .. })
+        ));
+        assert!(CanvasMeta::from_json(b"{nope", p("c")).is_err());
+        assert!(CanvasMeta::from_json(b"[]", p("c")).is_err());
+    }
+
+    #[test]
+    fn dangling_and_outside_folder() {
+        let m = sample();
+        let d = m.dangling(&|p| p.file_name() != "anna.md");
+        assert_eq!(d, vec![p("characters/anna.md")]);
+        let mut bad = sample();
+        bad.pieces.insert(
+            p("other/x.md"),
+            PieceLayout {
+                x: 0.0,
+                y: 0.0,
+                w: 1.0,
+                h: 1.0,
+                collapsed: false,
+            },
+        );
+        assert!(bad.to_json().is_err());
+        assert_eq!(m.pieces().count(), 2);
+        assert_eq!(m.connections().len(), 2);
+    }
+
+    #[test]
+    fn wire_format_is_snake_case_like_the_ts_contract() {
+        let v = serde_json::to_value(sample()).expect("v");
+        assert!(v.get("schema_version").is_some() && v.get("view_state").is_some());
+        assert!(v["view_state"].get("pan_x").is_some());
+        assert!(v["pieces"]["characters/john.md"].get("collapsed").is_some());
     }
 }

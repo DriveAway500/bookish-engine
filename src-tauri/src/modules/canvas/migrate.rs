@@ -1,61 +1,63 @@
-use super::schema::{CanvasMeta, ViewState, CURRENT_SCHEMA_VERSION};
-use crate::modules::error::{MosaicError, MosaicResult};
+use serde_json::{json, Value};
+
+use super::schema::{CanvasMeta, CURRENT_SCHEMA_VERSION};
+use crate::modules::error::MosaicResult;
 use crate::modules::paths::ProjectPath;
 
-pub(super) fn from_json(bytes: &[u8], folder: ProjectPath) -> MosaicResult<CanvasMeta> {
-    let folder_path = folder.as_path().to_path_buf();
-    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|error| MosaicError::InvalidMetadata {
-        folder: folder_path.clone(),
-        reason: error.to_string(),
-    })?;
-    let version_raw = value.get("schema_version").and_then(serde_json::Value::as_u64).unwrap_or(0);
-    if version_raw > u64::from(CURRENT_SCHEMA_VERSION) {
-        return Err(MosaicError::InvalidMetadata {
-            folder: folder_path,
-            reason: format!("unsupported schema version {version_raw}"),
-        });
+/// Runs the migration chain until the document is at the current version.
+/// One `vN_to_vN+1` function per step so new versions only add a match arm.
+pub(super) fn migrate(mut value: Value, folder: &ProjectPath) -> MosaicResult<Value> {
+    if !value.is_object() {
+        return Err(CanvasMeta::invalid(
+            folder,
+            "metadata root must be a JSON object",
+        ));
     }
-    let version = version_raw as u32;
-
-    let mut value = value;
-    if let Some(object) = value.as_object_mut() {
-        object.insert("folder".into(), serde_json::Value::String(folder.to_string_lossy().into_owned()));
-        object.entry("schema_version").or_insert(serde_json::Value::from(0));
+    let mut version = match value.get("schemaVersion") {
+        None | Some(Value::Null) => 0,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| CanvasMeta::invalid(folder, "schemaVersion must be an integer"))?,
+    };
+    if version > u64::from(CURRENT_SCHEMA_VERSION) {
+        return Err(CanvasMeta::invalid(
+            folder,
+            format!("schema version {version} is newer than supported ({CURRENT_SCHEMA_VERSION})"),
+        ));
     }
-    let mut meta: CanvasMeta = serde_json::from_value(value).map_err(|error| MosaicError::InvalidMetadata {
-        folder: folder.as_path().to_path_buf(),
-        reason: error.to_string(),
-    })?;
-    // Version 0 predates view_state and collapsed; serde defaults perform this migration.
-    if version == 0 && meta.view_state == ViewState::default() {
-        meta.view_state.zoom = 1.0;
+    while version < u64::from(CURRENT_SCHEMA_VERSION) {
+        value = match version {
+            0 => v0_to_v1(value),
+            other => {
+                return Err(CanvasMeta::invalid(
+                    folder,
+                    format!("no migration from version {other}"),
+                ))
+            }
+        };
+        version += 1;
     }
-    meta.folder = folder;
-    meta.schema_version = CURRENT_SCHEMA_VERSION;
-    Ok(meta)
+    Ok(value)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn accepts_v0_and_serializes_as_v1() {
-        let folder = ProjectPath::new("characters").unwrap();
-        let legacy = br#"{"schema_version":0,"pieces":{},"connections":[]}"#;
-        let meta = from_json(legacy, folder.clone()).unwrap();
-        assert_eq!(meta.schema_version, CURRENT_SCHEMA_VERSION);
-        assert_eq!(meta.folder, folder);
-        let encoded = meta.to_json().unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&encoded).unwrap();
-        assert_eq!(value["schema_version"], CURRENT_SCHEMA_VERSION);
-        assert!(value["view_state"].is_object());
+/// v0: no `schemaVersion`, no `viewState`, connections without `id`.
+fn v0_to_v1(mut value: Value) -> Value {
+    if let Some(obj) = value.as_object_mut() {
+        obj.entry("pieces").or_insert_with(|| json!({}));
+        if !obj.get("connections").is_some_and(Value::is_array) {
+            obj.insert("connections".into(), json!([]));
+        }
+        if let Some(Value::Array(conns)) = obj.get_mut("connections") {
+            for (i, c) in conns.iter_mut().enumerate() {
+                if let Some(co) = c.as_object_mut() {
+                    co.entry("id").or_insert_with(|| json!(i as u64 + 1));
+                    co.entry("label").or_insert_with(|| json!(""));
+                }
+            }
+        }
+        obj.entry("viewState")
+            .or_insert_with(|| json!({ "panX": 0, "panY": 0, "zoom": 1 }));
+        obj.insert("schemaVersion".into(), json!(1));
     }
-
-    #[test]
-    fn rejects_unknown_newer_schema_versions() {
-        let folder = ProjectPath::new("characters").unwrap();
-        let future = br#"{"schema_version":999,"pieces":{},"connections":[]}"#;
-        assert!(matches!(from_json(future, folder), Err(MosaicError::InvalidMetadata { .. })));
-    }
+    value
 }

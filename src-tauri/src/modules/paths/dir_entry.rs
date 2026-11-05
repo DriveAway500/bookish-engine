@@ -1,16 +1,27 @@
-use super::ProjectPath;
 use std::time::SystemTime;
 
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct DirEntry {
-    pub path: ProjectPath,
-    pub kind: EntryKind,
-    pub size: u64,
-    pub modified: SystemTime,
+use serde::{Deserialize, Serialize};
+
+use super::ProjectPath;
+
+/// Kind of a tree entry. Serialized as `"File"` / `"Dir"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EntryKind {
+    /// Regular file.
+    File,
+    /// Directory.
+    Dir,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum EntryKind {
-    File,
-    Dir,
+/// One node of the project tree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirEntry {
+    /// Project-relative path.
+    pub path: ProjectPath,
+    /// File or directory.
+    pub kind: EntryKind,
+    /// Size in bytes (0 for directories).
+    pub size: u64,
+    /// Last modification time.
+    pub modified: SystemTime,
 }

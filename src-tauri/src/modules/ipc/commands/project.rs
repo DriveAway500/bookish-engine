@@ -1,53 +1,74 @@
-use super::super::dto::ProjectInfo;
-use super::super::state::{config_dir, AppState};
-use crate::modules::error::MosaicResult;
-use crate::modules::project::ProjectHandle;
-use crate::modules::store::DirtySummary;
 use std::path::PathBuf;
-use tauri::State;
 
+use tauri::{AppHandle, Runtime};
+
+use super::{current, AppState, CmdResult};
+use crate::modules::ipc::dto::{entries, DirEntryDto, ProjectInfoDto, RecentProjectDto};
+use crate::modules::ipc::events;
+use crate::modules::store::{DirtySummary, ReconcileReport};
+
+/// Opens a project folder (closing any previous one) and returns its snapshot.
 #[tauri::command]
-pub async fn project_open(state: State<'_, AppState>, path: String) -> MosaicResult<ProjectInfo> {
-    let root = PathBuf::from(path);
-    if let Some(previous) = state.take_project() {
-        previous.close().await?;
-    }
-    let handle = ProjectHandle::open(root.clone(), state.events_tx()).await?;
-    let info = ProjectInfo::from_handle(&handle, &root);
-    state.recent().add(root, info.name.clone());
-    state.recent().save(&config_dir())?;
-    state.set_project(handle);
-    Ok(info)
+pub async fn project_open<R: Runtime>(
+    app: AppHandle<R>,
+    state: AppState<'_>,
+    path: String,
+) -> CmdResult<ProjectInfoDto> {
+    let (project, info) = state.open(&PathBuf::from(path)).await?;
+    events::forward(app, &project);
+    Ok(info.into())
 }
 
+/// Creates a project in a new or empty folder and opens it.
 #[tauri::command]
-pub async fn project_create(state: State<'_, AppState>, path: String) -> MosaicResult<ProjectInfo> {
-    let root = PathBuf::from(path);
-    if let Some(previous) = state.take_project() {
-        previous.close().await?;
-    }
-    let handle = ProjectHandle::create(root.clone(), state.events_tx()).await?;
-    let info = ProjectInfo::from_handle(&handle, &root);
-    state.recent().add(root, info.name.clone());
-    state.recent().save(&config_dir())?;
-    state.set_project(handle);
-    Ok(info)
+pub async fn project_create<R: Runtime>(
+    app: AppHandle<R>,
+    state: AppState<'_>,
+    path: String,
+) -> CmdResult<ProjectInfoDto> {
+    let (project, info) = state.create(&PathBuf::from(path)).await?;
+    events::forward(app, &project);
+    Ok(info.into())
 }
 
+/// Flushes and closes the open project.
 #[tauri::command]
-pub async fn project_close(state: State<'_, AppState>) -> MosaicResult<()> {
-    let handle = state.take_project().ok_or_else(|| crate::modules::error::MosaicError::NotAProject {
-        path: PathBuf::new(),
-    })?;
-    handle.close().await
+pub async fn project_close(state: AppState<'_>) -> CmdResult<()> {
+    state.close(false).await
 }
 
+/// Writes every pending edit to disk.
 #[tauri::command]
-pub async fn project_flush(state: State<'_, AppState>) -> MosaicResult<()> {
-    state.require_project()?.flush().await
+pub async fn project_flush(state: AppState<'_>) -> CmdResult<()> {
+    current(&state).await?.flush().await
 }
 
+/// Save-queue counters.
 #[tauri::command]
-pub async fn project_dirty_summary(state: State<'_, AppState>) -> MosaicResult<DirtySummary> {
-    Ok(state.require_project()?.state().dirty_summary())
+pub async fn project_dirty_summary(state: AppState<'_>) -> CmdResult<DirtySummary> {
+    Ok(current(&state).await?.state().dirty_summary())
+}
+
+/// The whole project tree from memory.
+#[tauri::command]
+pub async fn project_tree(state: AppState<'_>) -> CmdResult<Vec<DirEntryDto>> {
+    Ok(entries(&current(&state).await?.state().tree()))
+}
+
+/// Forces a full comparison with the disk.
+#[tauri::command]
+pub async fn project_reconcile(state: AppState<'_>) -> CmdResult<ReconcileReport> {
+    current(&state).await?.reconcile().await
+}
+
+/// Recently opened projects, most recent first.
+#[tauri::command]
+pub async fn project_recent_list(state: AppState<'_>) -> CmdResult<Vec<RecentProjectDto>> {
+    Ok(state.recent().list().into_iter().map(Into::into).collect())
+}
+
+/// Forgets a recent project.
+#[tauri::command]
+pub async fn project_recent_remove(state: AppState<'_>, path: String) -> CmdResult<()> {
+    state.recent().remove(&path)
 }

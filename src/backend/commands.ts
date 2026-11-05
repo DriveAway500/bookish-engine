@@ -12,8 +12,11 @@ import type {
   ExportReport,
   GitStatus,
   LineRange,
+  ConflictResolution,
+  FileDto,
   ProjectInfo,
   ProjectPath,
+  RecentProject,
   PullReport,
   PushReport,
 } from "./types";
@@ -38,6 +41,19 @@ export const projectApi = {
 
   dirtySummary(): Promise<DirtySummary> {
     return invokeBackend("project_dirty_summary");
+  },
+
+  /** Forces a full comparison with the disk (normally automatic). */
+  reconcile(): Promise<{ scanned: number; drift_resolved: number; conflicts: number }> {
+    return invokeBackend("project_reconcile");
+  },
+
+  recentList(): Promise<RecentProject[]> {
+    return invokeBackend("project_recent_list");
+  },
+
+  recentRemove(path: string): Promise<void> {
+    return invokeBackend("project_recent_remove", { path });
   },
 };
 
@@ -70,6 +86,19 @@ export const fileApi = {
   tree(): Promise<DirEntryDto[]> {
     return invokeBackend("project_tree");
   },
+
+  /** Content plus dirty/conflicted/read-only flags. */
+  snapshot(path: ProjectPath): Promise<FileDto> {
+    return invokeBackend("file_snapshot", { path });
+  },
+
+  createDir(path: ProjectPath): Promise<void> {
+    return invokeBackend("dir_create", { path });
+  },
+
+  resolveConflict(path: ProjectPath, resolution: ConflictResolution): Promise<void> {
+    return invokeBackend("file_resolve_conflict", { path, resolution });
+  },
 };
 
 /** Canvas metadata operations. */
@@ -80,6 +109,11 @@ export const canvasApi = {
 
   save(folder: ProjectPath, meta: CanvasMeta): Promise<void> {
     return invokeBackend("canvas_save", { folder, meta });
+  },
+
+  /** Creates the folder if needed plus an empty canvas. */
+  create(folder: ProjectPath): Promise<CanvasMeta> {
+    return invokeBackend("canvas_create", { folder });
   },
 };
 

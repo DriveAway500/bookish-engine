@@ -9,6 +9,10 @@ const ERROR_CODES = new Set<MosaicErrorCode>([
   "NOT_A_PROJECT",
   "AUTH_REQUIRED",
   "EXPORT",
+  "NOT_FOUND",
+  "ALREADY_EXISTS",
+  "UNSUPPORTED",
+  "NO_PROJECT_OPEN",
   "INTERNAL",
 ]);
 

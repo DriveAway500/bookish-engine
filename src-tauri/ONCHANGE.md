@@ -1,0 +1,113 @@
+# MosaicPlus backend — decisions, deviations and limits
+
+## 1. How to integrate
+
+Copy into your existing `src-tauri/`:
+
+| From this delivery | Action |
+|---|---|
+| `src/modules/`, `src/lib.rs`, `src/main.rs` | replace |
+| `Cargo.toml` (deps + `[features]` + `[[test]]`) | merge — keep your `tauri`/plugin versions if they differ |
+| `capabilities/default.json` | merge (`core:default`, `dialog:default`) |
+| `tauri.conf.json` | **reference only** — merge the strict `security.csp`; icons/`frontendDist` are placeholders |
+| `tests/` | copy |
+| `../frontend-patch/*.ts` | replace the files in `src/backend/` (see §2) |
+
+Only `tauri-plugin-dialog` is registered (folder picker). All file access goes through the backend; if the
+frontend also uses `plugin-fs`/`plugin-opener`, register them in `lib.rs`.
+
+## 2. The contract: the TypeScript bridge won
+
+Where `Prompts.md` and the TS bridge disagree, the **TS bridge is the source of truth** (it is what the
+frontend actually calls):
+
+| Topic | Prompts.md | Implemented (TS bridge) |
+|---|---|---|
+| JSON field names | camelCase | **snake_case** (`modified_ms`, `pending_writes`, `schema_version`, `view_state`, …) |
+| Event `type` tags | camelCase | **snake_case** (`file_saved`, `dirty_changed`, …) |
+| `file_read` | returns `FileDto` | returns **`string`**; the flags are in the extra `file_snapshot` |
+| `project_open` / `project_create` | `{name,path,branch}` | **`ProjectInfo` with `tree` and `dirty`** |
+| Enum values | camelCase | `"File"`/`"Dir"`, `"Modified"`…, `"DirtyVsExternal"`… as in `types.ts` |
+| `ExportWarning` | tuple variants | `{ kind, path }` objects (needed for the wire shape) |
+
+`tests/contract.rs` reads `types.ts` and `commands.ts` and fails if a JSON key set, an enum value, an
+error code, a command name or an **argument name** drifts. The fixtures in `tests/fixtures/` are the
+*patched* files from `frontend-patch/`.
+
+### Changes required in the frontend (`frontend-patch/`)
+* `MosaicErrorCode`: + `NOT_FOUND`, `ALREADY_EXISTS`, `UNSUPPORTED`, `NO_PROJECT_OPEN` (`errors.ts` too —
+  without it these arrive as plain `Error`, losing the code).
+* New events: `file:save-failed` (`save_failed`) and `project:resync` (payload `null`; reload tree, dirty
+  summary and open files — emitted when the event queue overflowed).
+* `ExportOptions.ordering?` (`connections` default | `spatial` | `alphabetical`); two more warning kinds.
+* Extra commands: `file_snapshot`, `file_resolve_conflict` (`"keep_mine" | "take_theirs"`), `dir_create`,
+  `canvas_create`, `project_reconcile`, `project_recent_list`, `project_recent_remove`.
+
+## 3. What was wrong in the previous backend, and what replaced it
+(numbers = §7 of `Backend-Doc.md`)
+
+| # | Problem | Now |
+|---|---|---|
+| 2 | Git status cache invalidated only by a few commands | refreshed (2 s debounce) after every completed write, every fs event and commit/restore/push/pull, plus a 10 s safety tick |
+| 3 | `in_flight` never counted | `dirty` and `in_flight` are derived from entry **state transitions** in one place (`account()`), so they cannot drift |
+| 4 | `try_send` could fail *after* the memory mutation; coalescing only per batch | a full queue marks the entry `needs_enqueue` and a 1 s resync re-sends it; rename/delete/create-dir that hit a full queue wait in an **ordered** deferred queue and block later writes behind them; the worker coalesces per path across the whole debounce window (`max_wait` bounds starvation) |
+| 6 | symlink escapes | worker canonicalizes the deepest existing ancestor before every write/rename/delete; scans never follow symlinks; canvas metadata must be `<folder>/<folder>.json` |
+| 7 | clone needed an open project; parallel checkout created the worktree twice | `git_clone` needs no project; `checkout_parallel` exports the tree into a sibling `"<name> (version <short id>)"` (no worktree) |
+| 8 | burst → `Bulk`; event bridge died on lag | individual events up to 64 per batch, `Bulk` above; bridge emits `project:resync` on lag and keeps running |
+| 9 | export hid missing pieces; cycles fell back to lexical order | `MissingDocument`/`SkippedNonMarkdown`/`EmptyCanvas`/`CycleBroken` warnings; topological order by connections with `(y, x, path)` ties; fence-aware numbering/TOC with GitHub-style slugs; DOCX built from a real Markdown parse |
+| 10 | shutdown error ignored | `lib.rs` logs `close()` errors and the 5 s timeout, then exits |
+| — | writes could lose or clobber data | write-behind worker: temp file + fsync + atomic rename, permissions kept; **drift check** (hash of disk vs. last known) so an external edit is never overwritten — it becomes a `Conflict` the author resolves; writes are ordered with rename/delete; deleting drops the pending write; `close`/`commit`/`restore`/`pull`/`checkout_parallel` flush first |
+| — | memory vs. disk divergence | pure decision table (`decide`) applied to watcher events and to a periodic full `reconcile` that hashes only files whose size/mtime changed; `Conflicted` is reported once, not on every event |
+
+## 4. Deviations from `Prompts.md` (deliberate)
+* **No `ts-rs` bindings.** The hand-written bridge is the contract and uses snake_case; `tests/contract.rs`
+  replaces generated bindings.
+* **One event bridge per open project** (instead of one global `events_tx`); same behavior, simpler
+  lifetime. `spawn_event_bridge(app, rx)` is exported.
+* **`tracing-subscriber` not installed** (`lib.rs` may not import it); logs go nowhere until you add one.
+* `RecentProjects` is `new(file)`/`list`/`touch`/`remove` (interior locking, atomic writes, corrupt file ⇒
+  empty list) instead of `load/add/save`.
+* `Project` (not `ProjectHandle`); `Project::status()` is `async`.
+* Restore/pull re-sync memory with `invalidate_disk_stamps()` + `reconcile()` rather than
+  populate/retain/set_tree — same result, and the frontend gets per-file `external_change` events.
+* `FileEntrySnapshot.on_disk_hash` is `Option` (a never-saved file has none).
+* Extra rule: a `Missing` file whose entry was never saved is *not* a conflict (it simply hasn't been written).
+* Exceptions to "only `fs` touches the disk": `git/git2_impl.rs` (writes `.git/info/exclude` with
+  `.mosaic-tmp-*`, empty-destination check, removing stale tracked files on restore) and
+  `project/recent.rs` (reads its JSON). Enforced by `tests/architecture.rs`.
+
+## 5. Behavior worth knowing
+* Loaded into memory: `*.md` and canvas metadata `<folder>/<folder>.json` (≤ 5 MiB; larger/binary/non-UTF-8
+  files are listed and **read-only**). Other files appear in the tree only.
+* `project_open` runs `git init` (branch `main`) if there is no repository. `project_create` requires a
+  missing or **empty** folder.
+* Opening another project flushes the previous one; if that flush fails the old project stays open.
+* Renaming a canvas folder renames its metadata file and rewrites cached paths; renaming a *piece* file
+  does **not** edit the canvas (the frontend must save the canvas with the new path).
+* Restore never moves HEAD: it snapshots the working tree (including untracked files) under
+  `refs/mosaic/pre-restore/<unix-ts>`, then forces the tree to the commit; the author commits (or not).
+* Pull refuses with uncommitted changes; a conflicting merge is **aborted** (repo left clean) and the
+  conflicting paths are returned.
+* Canvas semantic diff compares piece add/remove/move and connections `(from,to,label)`; not size,
+  collapsed state or viewport.
+
+## 6. Verified and not verified
+Verified here (Linux, Rust 1.89): `cargo fmt --check`; `cargo clippy --all-targets -- -D warnings`; clippy with
+`unwrap_used/expect_used/panic/indexing_slicing` on production code; `cargo check` with the Tauri feature;
+**143 tests** — 130 unit (error, paths, fs incl. real watcher, canvas, persist worker, store state machine,
+git against temp repos and a local bare remote, export, project integration), 4 architecture, 8 contract,
+1 end-to-end author journey. Domain tests also run with `--no-default-features` (no Tauri/WebKit needed).
+
+**Not verified:** launching the window / real IPC round-trip (no display in the sandbox — the command
+signatures are checked against `commands.ts` by text, not by invoking Tauri); Windows/macOS (path and
+watcher behavior is written to be portable but only Linux ran); remote git over HTTPS/SSH.
+
+## 7. Known gaps
+* **Remote auth:** `Git2Backend::with_credentials` accepts a `CredentialsProvider`, but `new_app_state`
+  uses `Git2Backend::new()` (no keychain). Push/pull/clone work for local/file remotes and anything the
+  system default credentials allow; HTTPS tokens or SSH keys need a provider wired in `ipc::new_app_state`.
+* DOCX table of contents is a plain list (no page numbers/field); raw HTML in Markdown is dropped.
+* `file_history` does not follow renames.
+* `cargo test` doctests need `rustdoc` (none exist today).
+* The crate keeps Tauri's `staticlib`/`cdylib`/`rlib` crate types (mobile template); a debug build of the
+  static library is large (~1 GB) — trim `crate-type` if you only target desktop.

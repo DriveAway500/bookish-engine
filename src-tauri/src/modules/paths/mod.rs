@@ -1,3 +1,5 @@
+//! Validated, portable, project-relative paths.
+
 mod dir_entry;
 mod project_path;
 

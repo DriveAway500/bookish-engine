@@ -1,51 +1,52 @@
 [package]
-name = "mosaicplus-backend"
+name = "mosaicplus"
 version = "0.1.0"
+description = "MosaicPlus desktop backend"
 edition = "2021"
 rust-version = "1.85"
-description = "Rust backend for MosaicPlus"
-license = "MIT"
 
 [lib]
 name = "mosaicplus_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+[[bin]]
+name = "mosaicplus"
+path = "src/main.rs"
+required-features = ["tauri-app"]
+
 [features]
 default = ["tauri-app"]
-tauri-app = ["dep:tauri", "dep:tauri-plugin-opener"]
+# Everything that touches the Tauri runtime. Domain modules compile without it.
+tauri-app = ["dep:tauri", "dep:tauri-plugin-dialog"]
 
 [dependencies]
-blake3 = "1.5"
-dashmap = "6.1"
+blake3 = "1"
+dashmap = "6"
 docx-rs = "0.4"
-git2 = { version = "0.20", default-features = false, features = ["https", "ssh"] }
+git2 = "0.20"
 ignore = "0.4"
 notify = "8"
 notify-debouncer-full = "0.5"
+parking_lot = "0.12"
+pulldown-cmark = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
-walkdir = "2"
-tauri = { version = "2", optional = true, default-features = false, features = ["wry"] }
-tauri-plugin-opener = { version = "2", optional = true }
-tauri-plugin-dialog = "2.7.3"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio-util = "0.7"
+tracing = "0.1"
+trash = "5"
+tauri = { version = "2", optional = true , features = [] }
+tauri-plugin-dialog = { version = "2", optional = true }
 
 [dev-dependencies]
 tempfile = "3"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "test-util"] }
-
-[lints.rust]
-unsafe_code = "forbid"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "test-util"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
-# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
-[profile.release]
-codegen-units = 1
-lto = true
-opt-level = 3
-panic = "abort"
-strip = true
+[[test]]
+name = "contract"
+required-features = ["tauri-app"]

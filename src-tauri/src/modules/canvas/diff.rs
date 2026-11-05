@@ -1,76 +1,150 @@
+use std::collections::HashSet;
+
+use serde::Serialize;
+
 use super::schema::{CanvasMeta, Connection};
 use crate::modules::paths::ProjectPath;
-use std::collections::{BTreeSet, HashSet};
 
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct CanvasDiff {
-    pub added_pieces: Vec<ProjectPath>,
-    pub removed_pieces: Vec<ProjectPath>,
-    pub moved: Vec<PieceMove>,
-    pub connections_added: Vec<Connection>,
-    pub connections_removed: Vec<Connection>,
-}
-
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+/// A piece whose `(x, y)` changed.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct PieceMove {
+    /// Piece path.
     pub path: ProjectPath,
+    /// Old position.
     pub from: (f64, f64),
+    /// New position.
     pub to: (f64, f64),
 }
 
-pub fn diff_canvases(a: &CanvasMeta, b: &CanvasMeta) -> CanvasDiff {
-    let a_paths: BTreeSet<_> = a.pieces.keys().cloned().collect();
-    let b_paths: BTreeSet<_> = b.pieces.keys().cloned().collect();
-    let added_pieces = b_paths.difference(&a_paths).cloned().collect();
-    let removed_pieces = a_paths.difference(&b_paths).cloned().collect();
-
-    let mut moved = Vec::new();
-    for path in a_paths.intersection(&b_paths) {
-        if let (Some(old), Some(new)) = (a.pieces.get(path), b.pieces.get(path)) {
-            if old.x != new.x || old.y != new.y {
-                moved.push(PieceMove { path: path.clone(), from: (old.x, old.y), to: (new.x, new.y) });
-            }
-        }
-    }
-
-    let a_connections: HashSet<_> = a.connections.iter().map(connection_key).collect();
-    let b_connections: HashSet<_> = b.connections.iter().map(connection_key).collect();
-    let connections_added = b.connections.iter().filter(|item| !a_connections.contains(&connection_key(item))).cloned().collect();
-    let connections_removed = a.connections.iter().filter(|item| !b_connections.contains(&connection_key(item))).cloned().collect();
-
-    CanvasDiff { added_pieces, removed_pieces, moved, connections_added, connections_removed }
+/// Semantic difference between two canvases (view state is ignored).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CanvasDiff {
+    /// Pieces only in `b`.
+    pub added_pieces: Vec<ProjectPath>,
+    /// Pieces only in `a`.
+    pub removed_pieces: Vec<ProjectPath>,
+    /// Pieces whose position changed.
+    pub moved: Vec<PieceMove>,
+    /// Connections only in `b` (by `(from, to, label)`).
+    pub connections_added: Vec<Connection>,
+    /// Connections only in `a`.
+    pub connections_removed: Vec<Connection>,
 }
 
-fn connection_key(connection: &Connection) -> (ProjectPath, ProjectPath, String) {
-    (connection.from.clone(), connection.to.clone(), connection.label.clone())
+type ConnKey<'a> = (&'a ProjectPath, &'a ProjectPath, &'a str);
+
+fn key(c: &Connection) -> ConnKey<'_> {
+    (&c.from, &c.to, c.label.as_str())
+}
+
+/// Computes the semantic diff from `a` (old) to `b` (new).
+pub fn diff_canvases(a: &CanvasMeta, b: &CanvasMeta) -> CanvasDiff {
+    let added_pieces = b
+        .pieces
+        .keys()
+        .filter(|p| !a.pieces.contains_key(*p))
+        .cloned()
+        .collect();
+    let removed_pieces = a
+        .pieces
+        .keys()
+        .filter(|p| !b.pieces.contains_key(*p))
+        .cloned()
+        .collect();
+    let moved = a
+        .pieces
+        .iter()
+        .filter_map(|(p, la)| {
+            let lb = b.pieces.get(p)?;
+            (la.x != lb.x || la.y != lb.y).then(|| PieceMove {
+                path: p.clone(),
+                from: (la.x, la.y),
+                to: (lb.x, lb.y),
+            })
+        })
+        .collect();
+    let ka: HashSet<ConnKey<'_>> = a.connections.iter().map(key).collect();
+    let kb: HashSet<ConnKey<'_>> = b.connections.iter().map(key).collect();
+    let connections_added = b
+        .connections
+        .iter()
+        .filter(|c| !ka.contains(&key(c)))
+        .cloned()
+        .collect();
+    let connections_removed = a
+        .connections
+        .iter()
+        .filter(|c| !kb.contains(&key(c)))
+        .cloned()
+        .collect();
+    CanvasDiff {
+        added_pieces,
+        removed_pieces,
+        moved,
+        connections_added,
+        connections_removed,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::schema::PieceLayout;
     use super::*;
-    use crate::modules::canvas::{PieceLayout, ViewState};
-    use std::collections::BTreeMap;
 
-    fn layout(x: f64) -> PieceLayout { PieceLayout { x, y: 0.0, w: 100.0, h: 100.0, collapsed: false } }
+    fn p(s: &str) -> ProjectPath {
+        ProjectPath::new(s).expect("path")
+    }
+    fn lay(x: f64, y: f64) -> PieceLayout {
+        PieceLayout {
+            x,
+            y,
+            w: 100.0,
+            h: 50.0,
+            collapsed: false,
+        }
+    }
 
     #[test]
-    fn computes_piece_and_connection_changes() {
-        let folder = ProjectPath::new("chapters").unwrap();
-        let a = ProjectPath::new("chapters/a.md").unwrap();
-        let b = ProjectPath::new("chapters/b.md").unwrap();
-        let c = ProjectPath::new("chapters/c.md").unwrap();
-        let mut old_pieces = BTreeMap::new();
-        old_pieces.insert(a.clone(), layout(0.0));
-        old_pieces.insert(b.clone(), layout(1.0));
-        let mut new_pieces = BTreeMap::new();
-        new_pieces.insert(a.clone(), layout(9.0));
-        new_pieces.insert(c.clone(), layout(2.0));
-        let old = CanvasMeta { folder: folder.clone(), schema_version: 1, pieces: old_pieces, connections: vec![], view_state: ViewState::default() };
-        let new = CanvasMeta { folder, schema_version: 1, pieces: new_pieces, connections: vec![], view_state: ViewState::default() };
-        let diff = diff_canvases(&old, &new);
-        assert_eq!(diff.added_pieces, vec![c]);
-        assert_eq!(diff.removed_pieces, vec![b]);
-        assert_eq!(diff.moved.len(), 1);
-        assert_eq!(diff.moved[0].path, a);
+    fn hand_built_pair() {
+        let mut a = CanvasMeta::new(p("c"));
+        a.pieces.insert(p("c/a.md"), lay(0.0, 0.0));
+        a.pieces.insert(p("c/b.md"), lay(10.0, 10.0));
+        a.connections.push(Connection {
+            id: 1,
+            from: p("c/a.md"),
+            to: p("c/b.md"),
+            label: "x".into(),
+        });
+        let mut b = a.clone();
+        b.pieces.remove(&p("c/b.md"));
+        b.pieces.insert(p("c/n.md"), lay(1.0, 1.0));
+        b.pieces.insert(p("c/a.md"), lay(5.0, 0.0));
+        b.connections.clear();
+        b.view_state.zoom = 3.0;
+        let d = diff_canvases(&a, &b);
+        assert_eq!(d.added_pieces, vec![p("c/n.md")]);
+        assert_eq!(d.removed_pieces, vec![p("c/b.md")]);
+        assert_eq!(d.moved.len(), 1);
+        assert_eq!(d.moved[0].to, (5.0, 0.0));
+        assert_eq!(d.connections_removed.len(), 1);
+        assert!(d.connections_added.is_empty());
+        assert_eq!(diff_canvases(&a, &a), diff_canvases(&a, &a));
+        assert!(diff_canvases(&a, &a).moved.is_empty());
+    }
+
+    #[test]
+    fn connection_id_change_is_not_a_diff() {
+        let mut a = CanvasMeta::new(p("c"));
+        a.pieces.insert(p("c/a.md"), lay(0.0, 0.0));
+        a.connections.push(Connection {
+            id: 1,
+            from: p("c/a.md"),
+            to: p("c/a.md"),
+            label: "".into(),
+        });
+        let mut b = a.clone();
+        b.connections[0].id = 9;
+        let d = diff_canvases(&a, &b);
+        assert!(d.connections_added.is_empty() && d.connections_removed.is_empty());
     }
 }

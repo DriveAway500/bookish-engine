@@ -1,59 +1,87 @@
-use super::super::dto::DirEntryDto;
-use super::super::state::AppState;
-use crate::modules::error::{MosaicError, MosaicResult};
-use crate::modules::paths::ProjectPath;
-use tauri::State;
+use super::{current, AppState, CmdResult};
+use crate::modules::error::MosaicError;
+use crate::modules::ipc::dto::{entries, file_arg, path_arg, DirEntryDto, FileDto};
+use crate::modules::store::Resolution;
 
+/// In-memory content of a file.
 #[tauri::command]
-pub async fn file_read(state: State<'_, AppState>, path: String) -> MosaicResult<String> {
-    let project = state.require_project()?;
-    let path = ProjectPath::new(path)?;
-    project.state().read_file(&path)
-        .ok_or_else(|| MosaicError::internal("not found"))
+pub async fn file_read(state: AppState<'_>, path: String) -> CmdResult<String> {
+    let path = file_arg(&path)?;
+    current(&state)
+        .await?
+        .state()
+        .read_file(&path)
+        .ok_or_else(|| MosaicError::not_found(path.as_path()))
 }
 
+/// Content plus dirty/conflicted/read-only flags.
 #[tauri::command]
-pub async fn file_write(state: State<'_, AppState>, path: String, content: String) -> MosaicResult<()> {
-    let project = state.require_project()?;
-    let path = ProjectPath::new(path)?;
-    project.state().write_file(&path, content)
+pub async fn file_snapshot(state: AppState<'_>, path: String) -> CmdResult<FileDto> {
+    let path = file_arg(&path)?;
+    current(&state)
+        .await?
+        .state()
+        .file_snapshot(&path)
+        .map(Into::into)
+        .ok_or_else(|| MosaicError::not_found(path.as_path()))
 }
 
+/// Replaces a file's content in memory and queues it for saving.
 #[tauri::command]
-pub async fn file_create(state: State<'_, AppState>, path: String) -> MosaicResult<()> {
-    let project = state.require_project()?;
-    let path = ProjectPath::new(path)?;
-    project.state().create_file(&path)
+pub async fn file_write(state: AppState<'_>, path: String, content: String) -> CmdResult<()> {
+    current(&state)
+        .await?
+        .state()
+        .write_file(&file_arg(&path)?, content)
 }
 
+/// Creates an empty file.
 #[tauri::command]
-pub async fn file_rename(
-    state: State<'_, AppState>,
-    from: String,
-    to: String,
-) -> MosaicResult<()> {
-    let project = state.require_project()?;
-    let from = ProjectPath::new(from)?;
-    let to = ProjectPath::new(to)?;
-    project.state().rename(&from, &to)
+pub async fn file_create(state: AppState<'_>, path: String) -> CmdResult<()> {
+    current(&state)
+        .await?
+        .state()
+        .create_file(&file_arg(&path)?)
 }
 
+/// Renames a file or folder (canvas metadata follows).
 #[tauri::command]
-pub async fn file_delete(state: State<'_, AppState>, path: String) -> MosaicResult<()> {
-    let project = state.require_project()?;
-    let path = ProjectPath::new(path)?;
-    project.state().delete(&path)
+pub async fn file_rename(state: AppState<'_>, from: String, to: String) -> CmdResult<()> {
+    current(&state)
+        .await?
+        .state()
+        .rename(&file_arg(&from)?, &file_arg(&to)?)
 }
 
+/// Deletes a file or folder (disk side goes to the OS trash).
 #[tauri::command]
-pub async fn file_list(state: State<'_, AppState>, dir: String) -> MosaicResult<Vec<DirEntryDto>> {
-    let project = state.require_project()?;
-    let dir = if dir.is_empty() { ProjectPath::root() } else { ProjectPath::new(dir)? };
-    Ok(project.state().list_dir(&dir).into_iter().map(DirEntryDto::from).collect())
+pub async fn file_delete(state: AppState<'_>, path: String) -> CmdResult<()> {
+    current(&state).await?.state().delete(&file_arg(&path)?)
 }
 
+/// Direct children of a directory (`""` is the root).
 #[tauri::command]
-pub async fn project_tree(state: State<'_, AppState>) -> MosaicResult<Vec<DirEntryDto>> {
-    let project = state.require_project()?;
-    Ok(project.state().tree().into_iter().map(DirEntryDto::from).collect())
+pub async fn file_list(state: AppState<'_>, dir: String) -> CmdResult<Vec<DirEntryDto>> {
+    let dir = path_arg(&dir)?;
+    Ok(entries(&current(&state).await?.state().list_dir(&dir)))
+}
+
+/// Creates a directory.
+#[tauri::command]
+pub async fn dir_create(state: AppState<'_>, path: String) -> CmdResult<()> {
+    current(&state).await?.state().create_dir(&file_arg(&path)?)
+}
+
+/// Settles a conflict: keep memory or take the disk version.
+#[tauri::command]
+pub async fn file_resolve_conflict(
+    state: AppState<'_>,
+    path: String,
+    resolution: Resolution,
+) -> CmdResult<()> {
+    let path = file_arg(&path)?;
+    let st = current(&state).await?.state().clone();
+    tokio::task::spawn_blocking(move || st.resolve_conflict(&path, resolution))
+        .await
+        .map_err(|e| MosaicError::internal(format!("task failed: {e}")))?
 }

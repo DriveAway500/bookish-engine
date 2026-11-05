@@ -1,57 +1,110 @@
-use super::backend::{CommitId, DiffResult, FileDiff};
+use std::path::Path;
+
+use git2::{Delta, DiffFindOptions, DiffFlags, DiffOptions, Patch, Repository, Tree};
+
+use super::backend::{DiffResult, FileDiff};
 use crate::modules::canvas::{diff_canvases, CanvasMeta};
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::paths::ProjectPath;
-use git2::{DiffFormat, DiffOptions, Oid, Repository, Tree};
-use std::fmt::Write as FmtWrite;
 
-pub(super) fn diff_commits(repo: &Repository, from: &CommitId, to: &CommitId) -> MosaicResult<DiffResult> {
-    let from_oid = Oid::from_str(&from.0).map_err(|error| MosaicError::git("parse diff commit", error))?;
-    let to_oid = Oid::from_str(&to.0).map_err(|error| MosaicError::git("parse diff commit", error))?;
-    let from_commit = repo.find_commit(from_oid).map_err(|error| MosaicError::git("find diff commit", error))?;
-    let to_commit = repo.find_commit(to_oid).map_err(|error| MosaicError::git("find diff commit", error))?;
-    let old_tree = from_commit.tree().map_err(|error| MosaicError::git("read old tree", error))?;
-    let new_tree = to_commit.tree().map_err(|error| MosaicError::git("read new tree", error))?;
+fn err(e: git2::Error) -> MosaicError {
+    MosaicError::git("diff", e.message())
+}
 
-    let mut options = DiffOptions::new();
-    let diff = repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), Some(&mut options))
-        .map_err(|error| MosaicError::git("build diff", error))?;
-    let mut output = Vec::new();
-    for delta in diff.deltas() {
-        let raw_path = delta.new_file().path().or_else(|| delta.old_file().path());
-        let Some(raw_path) = raw_path else { continue };
-        let Ok(path) = ProjectPath::new(raw_path) else { continue };
-        let mut file_options = DiffOptions::new();
-        file_options.pathspec(path.as_path());
-        let file_diff = repo.diff_tree_to_tree(Some(&old_tree), Some(&new_tree), Some(&mut file_options))
-            .map_err(|error| MosaicError::git("build file diff", error))?;
-        let mut textual = String::new();
-        file_diff.print(DiffFormat::Patch, |_delta, _hunk, line| {
-            if let Ok(value) = std::str::from_utf8(line.content()) {
-                let _ = textual.write_str(value);
+fn blob_bytes(repo: &Repository, tree: &Tree<'_>, path: &Path) -> Option<Vec<u8>> {
+    let entry = tree.get_path(path).ok()?;
+    let blob = repo.find_blob(entry.id()).ok()?;
+    Some(blob.content().to_vec())
+}
+
+/// Canvas diff for a metadata file; `None` if either side fails to parse.
+fn canvas_diff(
+    repo: &Repository,
+    from: &Tree<'_>,
+    to: &Tree<'_>,
+    old_path: &Path,
+    new_path: &Path,
+    path: &ProjectPath,
+) -> Option<crate::modules::canvas::CanvasDiff> {
+    let folder = path.to_canvas_folder()?;
+    let side = |tree: &Tree<'_>, p: &Path| -> Option<CanvasMeta> {
+        match blob_bytes(repo, tree, p) {
+            Some(bytes) => CanvasMeta::from_json(&bytes, folder.clone()).ok(),
+            None => Some(CanvasMeta::new(folder.clone())),
+        }
+    };
+    let a = side(from, old_path)?;
+    let b = side(to, new_path)?;
+    Some(diff_canvases(&a, &b))
+}
+
+pub(super) fn diff_trees(
+    repo: &Repository,
+    from: &Tree<'_>,
+    to: &Tree<'_>,
+) -> MosaicResult<DiffResult> {
+    let mut opts = DiffOptions::new();
+    let mut diff = repo
+        .diff_tree_to_tree(Some(from), Some(to), Some(&mut opts))
+        .map_err(err)?;
+    diff.find_similar(Some(DiffFindOptions::new().renames(true)))
+        .map_err(err)?;
+
+    let mut files = Vec::new();
+    for idx in 0..diff.deltas().len() {
+        let (path, old_path, new_path, binary_hint) = {
+            let delta = match diff.get_delta(idx) {
+                Some(d) => d,
+                None => continue,
+            };
+            let new_p = delta.new_file().path().map(Path::to_path_buf);
+            let old_p = delta.old_file().path().map(Path::to_path_buf);
+            let shown = if delta.status() == Delta::Deleted {
+                old_p.clone()
+            } else {
+                new_p.clone()
+            };
+            let shown = match shown.or_else(|| old_p.clone()) {
+                Some(s) => s,
+                None => continue,
+            };
+            (
+                shown.clone(),
+                old_p.unwrap_or_else(|| shown.clone()),
+                new_p.unwrap_or(shown),
+                delta.flags().contains(DiffFlags::BINARY),
+            )
+        };
+        let project_path = match ProjectPath::new(&path) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        let textual = match Patch::from_diff(&diff, idx).map_err(err)? {
+            Some(mut patch) => {
+                let binary = binary_hint || patch.delta().flags().contains(DiffFlags::BINARY);
+                if binary {
+                    "Binary files differ".to_string()
+                } else {
+                    patch
+                        .to_buf()
+                        .map_err(err)?
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| "Binary files differ".to_string())
+                }
             }
-            true
-        }).map_err(|error| MosaicError::git("render file diff", error))?;
-
-        let canvas = if path.is_canvas_metadata() {
-            semantic_canvas_diff(repo, &path, &old_tree, &new_tree)
+            None => String::new(),
+        };
+        let canvas = if project_path.is_canvas_metadata() {
+            canvas_diff(repo, from, to, &old_path, &new_path, &project_path)
         } else {
             None
         };
-        output.push(FileDiff { path, textual, canvas });
+        files.push(FileDiff {
+            path: project_path,
+            textual,
+            canvas,
+        });
     }
-    Ok(DiffResult { files: output })
-}
-
-fn semantic_canvas_diff(repo: &Repository, path: &ProjectPath, old_tree: &Tree<'_>, new_tree: &Tree<'_>) -> Option<crate::modules::canvas::CanvasDiff> {
-    let folder = path.to_canvas_folder()?;
-    let old_meta = read_canvas(repo, old_tree, path, folder.clone())?;
-    let new_meta = read_canvas(repo, new_tree, path, folder)?;
-    Some(diff_canvases(&old_meta, &new_meta))
-}
-
-fn read_canvas(repo: &Repository, tree: &Tree<'_>, path: &ProjectPath, folder: ProjectPath) -> Option<CanvasMeta> {
-    let entry = tree.get_path(path.as_path()).ok()?;
-    let blob = repo.find_blob(entry.id()).ok()?;
-    CanvasMeta::from_json(blob.content(), folder).ok()
+    Ok(DiffResult { files })
 }

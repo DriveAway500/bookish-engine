@@ -1,29 +1,50 @@
-use super::schema::CanvasMeta;
-use crate::modules::error::{MosaicError, MosaicResult};
-use crate::modules::paths::ProjectPath;
+use std::collections::HashSet;
 
-pub(super) fn validate(meta: &CanvasMeta, exists: &dyn Fn(&ProjectPath) -> bool) -> MosaicResult<()> {
-    let invalid = |reason: String| MosaicError::InvalidMetadata {
-        folder: meta.folder.as_path().to_path_buf(),
-        reason,
-    };
+use super::schema::{CanvasMeta, MAX_LABEL_CHARS};
+use crate::modules::error::MosaicResult;
 
-    for (path, layout) in &meta.pieces {
-        if !layout.x.is_finite() || !layout.y.is_finite() || !layout.w.is_finite() || !layout.h.is_finite() {
-            return Err(invalid(format!("piece coordinates are not finite: {}", path.to_string_lossy())));
+const MAX_SAFE_ID: u64 = 1 << 53;
+
+impl CanvasMeta {
+    /// Structural validation (no I/O). Empty labels are allowed.
+    pub fn validate(&self) -> MosaicResult<()> {
+        let bad = |reason: String| Err(Self::invalid(&self.folder, reason));
+        for (path, l) in &self.pieces {
+            if ![l.x, l.y, l.w, l.h].iter().all(|n| n.is_finite()) {
+                return bad(format!("piece {path} has a non-finite number"));
+            }
+            if l.w <= 0.0 || l.h <= 0.0 {
+                return bad(format!("piece {path} must have positive width and height"));
+            }
         }
-        if !exists(path) {
-            return Err(invalid(format!("referenced piece does not exist: {}", path.to_string_lossy())));
+        let v = &self.view_state;
+        if ![v.pan_x, v.pan_y, v.zoom].iter().all(|n| n.is_finite()) {
+            return bad("view state has a non-finite number".into());
         }
+        if v.zoom <= 0.0 {
+            return bad("zoom must be greater than zero".into());
+        }
+        let mut seen = HashSet::new();
+        for c in &self.connections {
+            if c.id >= MAX_SAFE_ID {
+                return bad(format!("connection id {} is too large", c.id));
+            }
+            if !seen.insert(c.id) {
+                return bad(format!("duplicate connection id {}", c.id));
+            }
+            if !self.pieces.contains_key(&c.from) || !self.pieces.contains_key(&c.to) {
+                return bad(format!(
+                    "connection {} references a piece not on the canvas",
+                    c.id
+                ));
+            }
+            if c.label.chars().count() > MAX_LABEL_CHARS {
+                return bad(format!(
+                    "connection {} label exceeds {MAX_LABEL_CHARS} chars",
+                    c.id
+                ));
+            }
+        }
+        Ok(())
     }
-
-    for connection in &meta.connections {
-        if !meta.pieces.contains_key(&connection.from) || !meta.pieces.contains_key(&connection.to) {
-            return Err(invalid(format!("connection {} references a missing piece", connection.id)));
-        }
-        if connection.label.trim().is_empty() {
-            return Err(invalid(format!("connection {} has an empty label", connection.id)));
-        }
-    }
-    Ok(())
 }

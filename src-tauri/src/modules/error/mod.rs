@@ -1,3 +1,5 @@
+//! Shared error type. Leaf module: depends on nothing else in the crate.
+
 mod serialize;
 mod types;
 

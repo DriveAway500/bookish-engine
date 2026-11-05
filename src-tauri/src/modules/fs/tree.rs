@@ -1,111 +1,164 @@
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+use ignore::WalkBuilder;
+
+use super::atomic::TEMP_PREFIX;
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::paths::{DirEntry, EntryKind, ProjectPath};
-use ignore::gitignore::GitignoreBuilder;
-use std::path::Path;
-use walkdir::{DirEntry as WalkEntry, WalkDir};
 
-#[derive(Clone, Debug)]
+/// Options for [`scan_tree`].
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ScanOptions {
+    /// Honor `.gitignore` (works without a git repository).
     pub respect_gitignore: bool,
+    /// Optional maximum depth below the root.
     pub max_depth: Option<usize>,
 }
 
-impl Default for ScanOptions {
-    fn default() -> Self {
-        Self { respect_gitignore: true, max_depth: None }
-    }
-}
-
+/// Recursively lists files and directories under `root` (root excluded),
+/// sorted by path. Never follows symlinks; skips `.git/`, temp files and names
+/// that cannot be represented as a [`ProjectPath`].
 pub fn scan_tree(root: &Path, opts: &ScanOptions) -> MosaicResult<Vec<DirEntry>> {
-    if !root.is_dir() {
-        return Err(MosaicError::NotAProject { path: root.to_path_buf() });
+    let meta = std::fs::metadata(root).map_err(|e| MosaicError::io_from(Some(root.into()), e))?;
+    if !meta.is_dir() {
+        return Err(MosaicError::NotAProject { path: root.into() });
     }
+    let mut builder = WalkBuilder::new(root);
+    builder
+        .follow_links(false)
+        .hidden(false)
+        .require_git(false)
+        .git_ignore(opts.respect_gitignore)
+        .git_global(false)
+        .git_exclude(false)
+        .ignore(false)
+        .parents(false)
+        .max_depth(opts.max_depth.map(|d| d.saturating_add(0)))
+        .filter_entry(|e| {
+            let name = e.file_name().to_string_lossy();
+            !(name == ".git" || name.starts_with(TEMP_PREFIX))
+        });
 
-    let gitignore = if opts.respect_gitignore {
-        let mut builder = GitignoreBuilder::new(root);
-        let ignore_file = root.join(".gitignore");
-        if ignore_file.is_file() {
-            let _ = builder.add(ignore_file);
-        }
-        Some(builder.build().map_err(|error| MosaicError::internal(error.to_string()))?)
-    } else {
-        None
-    };
-
-    let mut result = Vec::new();
-    let mut walker = WalkDir::new(root).min_depth(1).follow_links(false);
-    if let Some(depth) = opts.max_depth {
-        walker = walker.max_depth(depth.max(1));
-    }
-
-    for item in walker.into_iter().filter_entry(|entry| should_descend(entry, root, gitignore.as_ref())) {
-        let entry = item.map_err(|error| {
-            let path = error.path().map(Path::to_path_buf);
-            MosaicError::io_from(path, std::io::Error::other(error.to_string()))
-        })?;
-        let absolute = entry.path();
-        let relative = absolute.strip_prefix(root).map_err(|error| MosaicError::internal(error.to_string()))?;
-        if is_atomic_temp_path(absolute) {
+    let mut out = Vec::new();
+    for item in builder.build() {
+        let entry = match item {
+            Ok(e) => e,
+            Err(err) => {
+                tracing::debug!("scan_tree: skipping unreadable entry: {err}");
+                continue;
+            }
+        };
+        if entry.depth() == 0 {
             continue;
         }
-        let path = match ProjectPath::new(relative) {
-            Ok(path) => path,
+        let ft = match entry.file_type() {
+            Some(ft) => ft,
+            None => continue,
+        };
+        let kind = if ft.is_dir() {
+            EntryKind::Dir
+        } else if ft.is_file() {
+            EntryKind::File
+        } else {
+            continue; // symlinks and special files are never followed or listed
+        };
+        let rel = match entry.path().strip_prefix(root) {
+            Ok(r) => r,
             Err(_) => continue,
         };
-        let metadata = entry.metadata().map_err(|error| MosaicError::io_from(Some(absolute.to_path_buf()), error.into()))?;
-        let modified = metadata.modified().unwrap_or(std::time::UNIX_EPOCH);
-        result.push(DirEntry {
+        let path = match ProjectPath::new(rel) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        let (size, modified) = match entry.metadata() {
+            Ok(m) => (
+                if kind == EntryKind::File { m.len() } else { 0 },
+                m.modified().unwrap_or(UNIX_EPOCH),
+            ),
+            Err(_) => (0, UNIX_EPOCH),
+        };
+        out.push(DirEntry {
             path,
-            kind: if metadata.is_dir() { EntryKind::Dir } else { EntryKind::File },
-            size: if metadata.is_file() { metadata.len() } else { 0 },
+            kind,
+            size,
             modified,
         });
     }
-    result.sort_by(|a, b| a.path.as_path().cmp(b.path.as_path()));
-    Ok(result)
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(out)
 }
-
-fn should_descend(entry: &WalkEntry, root: &Path, gitignore: Option<&ignore::gitignore::Gitignore>) -> bool {
-    if entry.depth() == 0 {
-        return true;
-    }
-    let path = entry.path();
-    if path.components().any(|part| part.as_os_str() == ".git") || is_atomic_temp_path(path) {
-        return false;
-    }
-    if let Some(ignore) = gitignore {
-        let is_dir = entry.file_type().is_dir();
-        if ignore.matched_path_or_any_parents(path, is_dir).is_ignore() {
-            return false;
-        }
-    }
-    path.starts_with(root)
-}
-
-pub(crate) fn is_atomic_temp_path(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .map(|name| name.starts_with(".tmp") || name.ends_with(".tmp"))
-        .unwrap_or(false)
-}
-
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
+    fn paths(v: &[DirEntry]) -> Vec<String> {
+        v.iter()
+            .map(|e| e.path.to_string_lossy().into_owned())
+            .collect()
+    }
+
     #[test]
-    fn skips_git_and_respects_gitignore() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join(".git/objects")).unwrap();
-        std::fs::write(dir.path().join(".git/config"), "ignored").unwrap();
-        std::fs::write(dir.path().join(".gitignore"), "secret.txt\n").unwrap();
-        std::fs::write(dir.path().join("secret.txt"), "ignored").unwrap();
-        std::fs::write(dir.path().join("visible.md"), "visible").unwrap();
-        let entries = scan_tree(dir.path(), &ScanOptions { respect_gitignore: true, max_depth: None }).unwrap();
-        let paths: Vec<_> = entries.iter().map(|entry| entry.path.to_string_lossy().into_owned()).collect();
-        assert!(paths.iter().any(|path| path == "visible.md"));
-        assert!(!paths.iter().any(|path| path.contains(".git")));
-        assert!(!paths.iter().any(|path| path == "secret.txt"));
+    fn lists_files_and_empty_dirs_sorted_skipping_git_and_temp() {
+        let d = tempfile::tempdir().expect("tmp");
+        let r = d.path();
+        fs::create_dir_all(r.join(".git/objects")).expect("mk");
+        fs::create_dir_all(r.join("empty")).expect("mk");
+        fs::create_dir_all(r.join("b")).expect("mk");
+        fs::write(r.join("b/x.md"), "x").expect("w");
+        fs::write(r.join("a.md"), "a").expect("w");
+        fs::write(r.join(format!("{TEMP_PREFIX}abc")), "t").expect("w");
+        fs::write(r.join(".git/HEAD"), "ref").expect("w");
+        let v = scan_tree(r, &ScanOptions::default()).expect("scan");
+        assert_eq!(paths(&v), ["a.md", "b", "b/x.md", "empty"]);
+        assert_eq!(v[1].kind, EntryKind::Dir);
+        assert_eq!(v[0].size, 1);
+    }
+
+    #[test]
+    fn honors_gitignore_without_a_repo() {
+        let d = tempfile::tempdir().expect("tmp");
+        let r = d.path();
+        fs::write(r.join(".gitignore"), "secret.md\nbuild/\n").expect("w");
+        fs::write(r.join("secret.md"), "s").expect("w");
+        fs::write(r.join("ok.md"), "o").expect("w");
+        fs::create_dir_all(r.join("build")).expect("mk");
+        fs::write(r.join("build/o.md"), "o").expect("w");
+        let on = scan_tree(
+            r,
+            &ScanOptions {
+                respect_gitignore: true,
+                max_depth: None,
+            },
+        )
+        .expect("s");
+        assert_eq!(paths(&on), [".gitignore", "ok.md"]);
+        let off = scan_tree(r, &ScanOptions::default()).expect("s");
+        assert!(paths(&off).contains(&"secret.md".to_string()));
+    }
+
+    #[test]
+    fn rejects_non_directory_root() {
+        let d = tempfile::tempdir().expect("tmp");
+        let f = d.path().join("f");
+        fs::write(&f, "x").expect("w");
+        assert!(matches!(
+            scan_tree(&f, &ScanOptions::default()),
+            Err(MosaicError::NotAProject { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_are_not_followed_or_listed() {
+        let d = tempfile::tempdir().expect("tmp");
+        let outside = tempfile::tempdir().expect("o");
+        fs::write(outside.path().join("secret.md"), "s").expect("w");
+        std::os::unix::fs::symlink(outside.path(), d.path().join("link")).expect("ln");
+        let v = scan_tree(d.path(), &ScanOptions::default()).expect("s");
+        assert!(v.is_empty());
     }
 }

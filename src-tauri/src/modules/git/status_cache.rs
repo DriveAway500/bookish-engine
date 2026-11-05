@@ -1,27 +1,58 @@
-use super::backend::{GitBackend, GitStatus};
-use crate::modules::error::{MosaicError, MosaicResult};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
+use parking_lot::Mutex;
+
+use super::backend::{GitBackend, GitStatus};
+use crate::modules::error::MosaicResult;
+
+/// Cached [`GitStatus`]. It has no timer: the project decides when to refresh.
 pub struct StatusCache {
-    value: Mutex<Option<GitStatus>>,
+    inner: Mutex<Option<GitStatus>>,
 }
 
 impl StatusCache {
+    /// Empty cache.
     pub fn new() -> Arc<Self> {
-        Arc::new(Self { value: Mutex::new(None) })
+        Arc::new(Self {
+            inner: Mutex::new(None),
+        })
     }
 
+    /// Cached value, if any.
     pub fn get(&self) -> Option<GitStatus> {
-        self.value.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+        self.inner.lock().clone()
     }
 
+    /// Drops the cached value.
     pub fn invalidate(&self) {
-        *self.value.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+        *self.inner.lock() = None;
     }
 
-    pub fn refresh(&self, backend: &dyn GitBackend) -> MosaicResult<GitStatus> {
-        let value = backend.status()?;
-        *self.value.lock().map_err(|_| MosaicError::internal("status cache lock poisoned"))? = Some(value.clone());
-        Ok(value)
+    /// Recomputes the status through `git` and caches it.
+    pub fn refresh(&self, git: &dyn GitBackend) -> MosaicResult<GitStatus> {
+        let status = git.status()?;
+        *self.inner.lock() = Some(status.clone());
+        Ok(status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::git2_impl::Git2Backend;
+    use super::*;
+
+    #[test]
+    fn get_invalidate_refresh() {
+        let dir = tempfile::tempdir().expect("tmp");
+        let git = Git2Backend::new();
+        git.open_or_init(dir.path()).expect("init");
+        std::fs::write(dir.path().join("a.md"), "x").expect("w");
+        let cache = StatusCache::new();
+        assert!(cache.get().is_none());
+        let s = cache.refresh(&git).expect("refresh");
+        assert_eq!(s.total(), 1);
+        assert_eq!(cache.get(), Some(s));
+        cache.invalidate();
+        assert!(cache.get().is_none());
     }
 }

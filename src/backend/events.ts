@@ -32,6 +32,16 @@ export async function listenBackendEvents(
         await onBackendEvent("file:saved", handlers["file:saved"]),
       );
     }
+    if (handlers["file:save-failed"]) {
+      unlisten.push(
+        await onBackendEvent("file:save-failed", handlers["file:save-failed"]),
+      );
+    }
+    if (handlers["project:resync"]) {
+      unlisten.push(
+        await onBackendEvent("project:resync", handlers["project:resync"]),
+      );
+    }
     if (handlers["file:external-change"]) {
       unlisten.push(
         await onBackendEvent(

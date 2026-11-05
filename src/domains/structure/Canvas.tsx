@@ -98,10 +98,12 @@ export function Canvas() {
   }, [selConn]);
 
   const toWorld = (cx: number, cy: number) => {
-    const r = surface.current!.getBoundingClientRect();
-    return { x: (cx - r.left - view.x) / view.zoom, y: (cy - r.top - view.y) / view.zoom };
+    const rect = surface.current?.getBoundingClientRect();
+    const left = rect?.left ?? 0;
+    const top = rect?.top ?? 0;
+    return { x: (cx - left - view.x) / view.zoom, y: (cy - top - view.y) / view.zoom };
   };
-
+  
   const pieces = useMemo(() => Object.entries(canvas?.pieces ?? {}), [canvas?.pieces]);
   const bounds = useMemo(() => {
     if (!pieces.length) return null;

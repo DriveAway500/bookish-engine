@@ -1,102 +1,108 @@
-use super::super::state::AppState;
-use crate::modules::error::{MosaicError, MosaicResult};
-use crate::modules::git::{
-    Author, BlameLine, CommitId, CommitInfo, DiffResult, GitAuth, GitStatus, LineRange,
-    PullReport, PushReport,
-};
-use crate::modules::paths::ProjectPath;
 use std::path::PathBuf;
-use tauri::State;
 
+use super::{current, AppState, CmdResult};
+use crate::modules::error::MosaicError;
+use crate::modules::git::{
+    Author, BlameLine, CommitId, CommitInfo, DiffResult, GitAuth, GitStatus, LineRange, PullReport,
+    PushReport,
+};
+use crate::modules::ipc::dto::file_arg;
+
+/// Working-tree status.
 #[tauri::command]
-pub async fn git_status(state: State<'_, AppState>) -> MosaicResult<GitStatus> {
-    state.require_project()?.status()
+pub async fn git_status(state: AppState<'_>) -> CmdResult<GitStatus> {
+    current(&state).await?.status().await
 }
 
+/// Flushes pending edits and commits everything.
 #[tauri::command]
 pub async fn git_commit(
-    state: State<'_, AppState>,
+    state: AppState<'_>,
     message: String,
     author_name: String,
     author_email: String,
-) -> MosaicResult<CommitInfo> {
-    state.require_project()?.commit(&message, Author { name: author_name, email: author_email }).await
+) -> CmdResult<CommitInfo> {
+    let author = Author {
+        name: author_name,
+        email: author_email,
+    };
+    current(&state).await?.commit(&message, &author).await
 }
 
+/// Paginated history.
 #[tauri::command]
 pub async fn git_log(
-    state: State<'_, AppState>,
+    state: AppState<'_>,
     limit: usize,
     offset: usize,
-) -> MosaicResult<Vec<CommitInfo>> {
-    let project = state.require_project()?;
-    project.git().log(limit, offset)
+) -> CmdResult<Vec<CommitInfo>> {
+    current(&state).await?.log(limit, offset).await
 }
 
+/// Diff between two commits, with semantic canvas diffs.
 #[tauri::command]
-pub async fn git_diff(
-    state: State<'_, AppState>,
-    from: String,
-    to: String,
-) -> MosaicResult<DiffResult> {
-    let project = state.require_project()?;
-    project.git().diff(&CommitId(from), &CommitId(to))
+pub async fn git_diff(state: AppState<'_>, from: String, to: String) -> CmdResult<DiffResult> {
+    current(&state)
+        .await?
+        .diff(&CommitId(from), &CommitId(to))
+        .await
 }
 
+/// Commits that touched a file.
 #[tauri::command]
-pub async fn git_file_history(
-    state: State<'_, AppState>,
-    path: String,
-) -> MosaicResult<Vec<CommitInfo>> {
-    let project = state.require_project()?;
-    let path = ProjectPath::new(path)?;
-    project.git().file_history(&path)
+pub async fn git_file_history(state: AppState<'_>, path: String) -> CmdResult<Vec<CommitInfo>> {
+    current(&state).await?.file_history(&file_arg(&path)?).await
 }
 
+/// Line authorship at HEAD.
 #[tauri::command]
 pub async fn git_blame(
-    state: State<'_, AppState>,
+    state: AppState<'_>,
     path: String,
     start: Option<usize>,
     end: Option<usize>,
-) -> MosaicResult<Vec<BlameLine>> {
-    let project = state.require_project()?;
-    let path = ProjectPath::new(path)?;
+) -> CmdResult<Vec<BlameLine>> {
     let range = match (start, end) {
-        (Some(start), Some(end)) if start <= end => Some(LineRange { start, end }),
-        (None, None) => None,
-        _ => return Err(MosaicError::internal("invalid blame line range")),
+        (Some(start), Some(end)) => Some(LineRange { start, end }),
+        _ => None,
     };
-    project.git().blame(&path, range)
+    current(&state).await?.blame(&file_arg(&path)?, range).await
 }
 
+/// Exports a commit into a sibling folder and returns its path.
 #[tauri::command]
-pub async fn git_checkout_parallel(state: State<'_, AppState>, commit: String) -> MosaicResult<String> {
-    let project = state.require_project()?;
-    Ok(project.checkout_parallel(&CommitId(commit)).await?.to_string_lossy().into_owned())
+pub async fn git_checkout_parallel(state: AppState<'_>, commit: String) -> CmdResult<String> {
+    let dest = current(&state)
+        .await?
+        .checkout_parallel(&CommitId(commit))
+        .await?;
+    Ok(dest.to_string_lossy().into_owned())
 }
 
+/// Restores the working tree to a commit (after a safety snapshot).
 #[tauri::command]
-pub async fn git_restore(state: State<'_, AppState>, commit: String) -> MosaicResult<()> {
-    state.require_project()?.restore(&CommitId(commit)).await
+pub async fn git_restore(state: AppState<'_>, commit: String) -> CmdResult<()> {
+    current(&state).await?.restore(&CommitId(commit)).await
 }
 
+/// Clones a repository (no open project needed).
 #[tauri::command]
-pub async fn git_clone(
-    state: State<'_, AppState>,
-    url: String,
-    dest: String,
-) -> MosaicResult<()> {
-    let project = state.require_project()?;
-    project.git().clone_repo(&url, &PathBuf::from(dest), GitAuth::None)
+pub async fn git_clone(state: AppState<'_>, url: String, dest: String) -> CmdResult<()> {
+    let git = state.new_git();
+    let dest = PathBuf::from(dest);
+    tokio::task::spawn_blocking(move || git.clone_repo(&url, &dest, GitAuth::None))
+        .await
+        .map_err(|e| MosaicError::internal(format!("task failed: {e}")))?
 }
 
+/// Pushes the current branch.
 #[tauri::command]
-pub async fn git_push(state: State<'_, AppState>, remote: String) -> MosaicResult<PushReport> {
-    state.require_project()?.push(&remote, GitAuth::None).await
+pub async fn git_push(state: AppState<'_>, remote: String) -> CmdResult<PushReport> {
+    current(&state).await?.push(&remote).await
 }
 
+/// Pulls and integrates the remote branch.
 #[tauri::command]
-pub async fn git_pull(state: State<'_, AppState>, remote: String) -> MosaicResult<PullReport> {
-    state.require_project()?.pull(&remote, GitAuth::None).await
+pub async fn git_pull(state: AppState<'_>, remote: String) -> CmdResult<PullReport> {
+    current(&state).await?.pull(&remote).await
 }

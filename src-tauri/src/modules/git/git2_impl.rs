@@ -1,412 +1,1169 @@
-use super::backend::*;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use git2::build::{CheckoutBuilder, RepoBuilder};
+use git2::{
+    BlameOptions, Commit, Cred, CredentialType, ErrorCode, FetchOptions, IndexAddOption,
+    MergeAnalysis, Oid, PushOptions, RemoteCallbacks, Repository, RepositoryInitOptions, Signature,
+    Sort, StatusOptions, Tree,
+};
+use parking_lot::{Mutex, RwLock};
+
+use super::backend::{
+    Author, BlameLine, CommitId, CommitInfo, CredentialsProvider, DiffResult, GitAuth, GitBackend,
+    GitStatus, LineRange, PullReport, PushReport,
+};
+use super::diff::diff_trees;
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::paths::ProjectPath;
-use git2::build::RepoBuilder;
-use git2::{
-    BlameOptions, Cred, CredentialType, FetchOptions, IndexAddOption,
-    MergeOptions, Oid, PushOptions, RemoteCallbacks, Repository, ResetType, StatusOptions,
-    WorktreeAddOptions,
-};
-use git2::build::CheckoutBuilder;
-use std::path::Path;
-use std::sync::{Arc, Mutex};
 
-pub struct Git2Backend {
-    repository: Mutex<Option<Repository>>,
-    credentials: Option<Arc<dyn CredentialsProvider>>,
+const TEMP_EXCLUDE: &str = ".mosaic-tmp-*";
+const MAX_AUTH_ATTEMPTS: usize = 2;
+
+fn g(op: &'static str) -> impl Fn(git2::Error) -> MosaicError {
+    move |e| MosaicError::git(op, e.message())
 }
 
-impl Git2Backend {
-    pub fn new() -> Self {
-        Self { repository: Mutex::new(None), credentials: None }
-    }
+fn is_auth_error(e: &git2::Error) -> bool {
+    let m = e.message().to_lowercase();
+    e.code() == ErrorCode::Auth
+        || m.contains("authentication")
+        || m.contains("credentials")
+        || m.contains("too many redirects")
+        || m.contains("401")
+        || m.contains("403")
+}
 
-    pub fn with_credentials(provider: Arc<dyn CredentialsProvider>) -> Self {
-        Self { repository: Mutex::new(None), credentials: Some(provider) }
-    }
-
-    fn resolve_auth(&self, remote: &str, supplied: GitAuth) -> MosaicResult<GitAuth> {
-        match &self.credentials {
-            Some(provider) => provider.load(remote),
-            None => Ok(supplied),
+fn remote_err(op: &'static str, remote: &str, e: git2::Error) -> MosaicError {
+    if is_auth_error(&e) {
+        MosaicError::AuthRequired {
+            remote: remote.to_string(),
         }
+    } else {
+        MosaicError::git(op, e.message())
     }
+}
 
-    fn repo_guard(&self) -> MosaicResult<std::sync::MutexGuard<'_, Option<Repository>>> {
-        self.repository.lock().map_err(|_| MosaicError::internal("git repository lock poisoned"))
-    }
+/// Git2-based [`GitBackend`]. `git2::Repository` is not `Sync`, so only the
+/// root path is stored and the repository is opened per operation.
+pub struct Git2Backend {
+    root: RwLock<Option<PathBuf>>,
+    provider: Option<Arc<dyn CredentialsProvider>>,
+    _guard: Mutex<()>,
 }
 
 impl Default for Git2Backend {
-    fn default() -> Self { Self::new() }
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Git2Backend {
+    /// Backend without a credentials provider.
+    pub fn new() -> Self {
+        Self {
+            root: RwLock::new(None),
+            provider: None,
+            _guard: Mutex::new(()),
+        }
+    }
+
+    /// Backend that resolves credentials through `provider` when none are given.
+    pub fn with_credentials(provider: Arc<dyn CredentialsProvider>) -> Self {
+        Self {
+            root: RwLock::new(None),
+            provider: Some(provider),
+            _guard: Mutex::new(()),
+        }
+    }
+
+    fn repo(&self, op: &'static str) -> MosaicResult<Repository> {
+        let root = self
+            .root
+            .read()
+            .clone()
+            .ok_or_else(|| MosaicError::git(op, "repository is not open"))?;
+        Repository::open(&root).map_err(g(op))
+    }
+
+    fn resolve_auth(&self, remote: &str, auth: GitAuth) -> MosaicResult<GitAuth> {
+        match (&auth, &self.provider) {
+            (GitAuth::None, Some(p)) => p.load(remote),
+            _ => Ok(auth),
+        }
+    }
+
+    fn callbacks<'a>(auth: GitAuth) -> RemoteCallbacks<'a> {
+        let attempts = Cell::new(0usize);
+        let mut cb = RemoteCallbacks::new();
+        cb.credentials(move |_url, username, allowed| {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() > MAX_AUTH_ATTEMPTS {
+                return Err(git2::Error::from_str("authentication failed"));
+            }
+            let user = username.unwrap_or("git");
+            match &auth {
+                GitAuth::Token { token }
+                    if allowed.contains(CredentialType::USER_PASS_PLAINTEXT) =>
+                {
+                    Cred::userpass_plaintext("x-access-token", token)
+                }
+                GitAuth::SshKey { key_path } if allowed.contains(CredentialType::SSH_KEY) => {
+                    Cred::ssh_key(user, None, key_path, None)
+                }
+                GitAuth::SshAgent if allowed.contains(CredentialType::SSH_KEY) => {
+                    Cred::ssh_key_from_agent(user)
+                }
+                GitAuth::None if allowed.contains(CredentialType::DEFAULT) => Cred::default(),
+                _ => Err(git2::Error::from_str(
+                    "authentication failed: no usable credentials",
+                )),
+            }
+        });
+        cb
+    }
+
+    fn signature(repo: &Repository) -> MosaicResult<Signature<'static>> {
+        if let Ok(s) = repo.signature() {
+            if let (Some(name), Some(email)) = (s.name(), s.email()) {
+                if let Ok(sig) = Signature::now(name, email) {
+                    return Ok(sig);
+                }
+            }
+        }
+        Signature::now("MosaicPlus", "mosaicplus@localhost").map_err(g("signature"))
+    }
+}
+fn commit_info(c: &Commit<'_>) -> CommitInfo {
+    let id = c.id().to_string();
+    let a = c.author();
+    CommitInfo {
+        short_id: id.chars().take(7).collect(),
+        id: CommitId(id),
+        message: c.message().unwrap_or("").trim_end().to_string(),
+        author: Author {
+            name: a.name().unwrap_or("").to_string(),
+            email: a.email().unwrap_or("").to_string(),
+        },
+        timestamp: c.time().seconds(),
+    }
+}
+
+fn parse_oid(op: &'static str, id: &CommitId) -> MosaicResult<Oid> {
+    Oid::from_str(&id.0).map_err(|_| MosaicError::git(op, format!("invalid commit id {:?}", id.0)))
+}
+
+fn head_commit(repo: &Repository) -> Option<Commit<'_>> {
+    repo.head().ok().and_then(|h| h.peel_to_commit().ok())
+}
+
+fn branch_name(repo: &Repository) -> Option<String> {
+    match repo.head() {
+        Ok(h) if h.is_branch() => h.shorthand().map(str::to_owned),
+        Ok(_) => None,
+        Err(_) => repo
+            .find_reference("HEAD")
+            .ok()
+            .and_then(|r| r.symbolic_target().map(str::to_owned))
+            .and_then(|t| t.strip_prefix("refs/heads/").map(str::to_owned)),
+    }
+}
+
+fn ensure_exclude(repo: &Repository) {
+    let file = repo.path().join("info").join("exclude");
+    let current = std::fs::read_to_string(&file).unwrap_or_default();
+    if current.lines().any(|l| l.trim() == TEMP_EXCLUDE) {
+        return;
+    }
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let mut next = current;
+    if !next.is_empty() && !next.ends_with('\n') {
+        next.push('\n');
+    }
+    next.push_str(TEMP_EXCLUDE);
+    next.push('\n');
+    let _ = std::fs::write(&file, next);
+}
+
+fn stage_all(repo: &Repository) -> Result<git2::Index, git2::Error> {
+    let mut index = repo.index()?;
+    index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)?;
+    index.update_all(["*"].iter(), None)?;
+    Ok(index)
+}
+
+fn count_range(repo: &Repository, tip: Oid, hide: Option<Oid>) -> usize {
+    let mut walk = match repo.revwalk() {
+        Ok(w) => w,
+        Err(_) => return 0,
+    };
+    if walk.push(tip).is_err() {
+        return 0;
+    }
+    if let Some(h) = hide {
+        let _ = walk.hide(h);
+    }
+    walk.count()
 }
 
 impl GitBackend for Git2Backend {
     fn open_or_init(&self, root: &Path) -> MosaicResult<()> {
-        let repository = Repository::open(root).or_else(|_| Repository::init(root))
-            .map_err(|error| MosaicError::git("open or initialize repository", error))?;
-        *self.repo_guard()? = Some(repository);
+        let repo = match Repository::open(root) {
+            Ok(r) => r,
+            Err(_) => {
+                Repository::init_opts(root, RepositoryInitOptions::new().initial_head("main"))
+                    .map_err(g("init"))?
+            }
+        };
+        ensure_exclude(&repo);
+        *self.root.write() = Some(root.to_path_buf());
         Ok(())
     }
 
     fn status(&self) -> MosaicResult<GitStatus> {
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let branch = repo.head().ok().and_then(|head| head.shorthand().map(str::to_owned));
-        let mut options = StatusOptions::new();
-        options.include_untracked(true).recurse_untracked_dirs(true)
-            .renames_head_to_index(true).renames_index_to_workdir(true);
-        let statuses = repo.statuses(Some(&mut options))
-            .map_err(|error| MosaicError::git("read repository status", error))?;
-        let mut status = GitStatus { branch, ..GitStatus::default() };
-        for item in statuses.iter() {
-            let Some(raw_path) = item.path() else { continue };
-            let Ok(path) = ProjectPath::new(raw_path) else { continue };
-            let flags = item.status();
-            if flags.is_index_new() {
-                status.added.push(path.clone());
+        let repo = self.repo("status")?;
+        let mut opts = StatusOptions::new();
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .include_ignored(false);
+        let statuses = repo.statuses(Some(&mut opts)).map_err(g("status"))?;
+        let mut out = GitStatus {
+            branch: branch_name(&repo),
+            ..GitStatus::default()
+        };
+        for entry in statuses.iter() {
+            let path = match entry.path().and_then(|p| ProjectPath::new(p).ok()) {
+                Some(p) => p,
+                None => continue,
+            };
+            let s = entry.status();
+            if s.is_ignored() || s.is_empty() {
+                continue;
             }
-            if flags.is_wt_modified() || flags.is_index_modified() || flags.is_conflicted() {
-                status.modified.push(path.clone());
-            }
-            if flags.is_wt_deleted() || flags.is_index_deleted() {
-                status.deleted.push(path.clone());
-            }
-            if flags.is_wt_new() && !flags.is_index_new() {
-                status.untracked.push(path);
+            if s.is_index_deleted() || s.is_wt_deleted() {
+                out.deleted.push(path);
+            } else if s.is_index_new() {
+                out.added.push(path);
+            } else if s.is_wt_new() {
+                out.untracked.push(path);
+            } else {
+                out.modified.push(path);
             }
         }
-        Ok(status)
+        Ok(out)
     }
 
     fn commit(&self, message: &str, author: &Author) -> MosaicResult<CommitInfo> {
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let mut index = repo.index().map_err(|error| MosaicError::git("open index", error))?;
-        index.add_all(["*"].iter(), IndexAddOption::DEFAULT, None)
-            .map_err(|error| MosaicError::git("stage working tree", error))?;
-        index.update_all(["*"].iter(), None)
-            .map_err(|error| MosaicError::git("update index", error))?;
-        let tree_id = index.write_tree().map_err(|error| MosaicError::git("write index tree", error))?;
-        let tree = repo.find_tree(tree_id).map_err(|error| MosaicError::git("find commit tree", error))?;
-        let signature = git2::Signature::now(&author.name, &author.email)
-            .map_err(|error| MosaicError::git("create commit signature", error))?;
-
-        let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
-        if let Some(parent) = parent.as_ref() {
-            let parent_tree = parent.tree().map_err(|error| MosaicError::git("read parent tree", error))?;
-            if parent_tree.id() == tree.id() {
-                return Ok(commit_info(parent));
-            }
-            let id = repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &[parent])
-                .map_err(|error| MosaicError::git("create commit", error))?;
-            let commit = repo.find_commit(id).map_err(|error| MosaicError::git("read created commit", error))?;
-            Ok(commit_info(&commit))
-        } else {
-            let id = repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &[])
-                .map_err(|error| MosaicError::git("create initial commit", error))?;
-            let commit = repo.find_commit(id).map_err(|error| MosaicError::git("read created commit", error))?;
-            Ok(commit_info(&commit))
+        if message.trim().is_empty() {
+            return Err(MosaicError::git("commit", "commit message is empty"));
         }
+        let repo = self.repo("commit")?;
+        let mut index = stage_all(&repo).map_err(g("commit"))?;
+        index.write().map_err(g("commit"))?;
+        let tree_id = index.write_tree().map_err(g("commit"))?;
+        let tree = repo.find_tree(tree_id).map_err(g("commit"))?;
+        let parent = head_commit(&repo);
+        match &parent {
+            Some(p) if p.tree_id() == tree_id => return Ok(commit_info(p)),
+            None if tree.is_empty() => {
+                return Err(MosaicError::git("commit", "nothing to commit"));
+            }
+            _ => {}
+        }
+        let sig = Signature::now(&author.name, &author.email).map_err(g("commit"))?;
+        let parents: Vec<&Commit<'_>> = parent.iter().collect();
+        let oid = repo
+            .commit(Some("HEAD"), &sig, &sig, message, &tree, &parents)
+            .map_err(g("commit"))?;
+        let c = repo.find_commit(oid).map_err(g("commit"))?;
+        Ok(commit_info(&c))
     }
 
     fn log(&self, limit: usize, offset: usize) -> MosaicResult<Vec<CommitInfo>> {
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let mut walk = repo.revwalk().map_err(|error| MosaicError::git("create revision walk", error))?;
-        if walk.push_head().is_err() { return Ok(Vec::new()); }
-        walk.set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)
-            .map_err(|error| MosaicError::git("sort revision walk", error))?;
-        let mut result = Vec::new();
-        for oid in walk.skip(offset).take(limit) {
-            let oid = oid.map_err(|error| MosaicError::git("walk commit history", error))?;
-            let commit = repo.find_commit(oid).map_err(|error| MosaicError::git("read commit", error))?;
-            result.push(commit_info(&commit));
+        let repo = self.repo("log")?;
+        let mut walk = repo.revwalk().map_err(g("log"))?;
+        if walk.push_head().is_err() {
+            return Ok(Vec::new()); // unborn branch
         }
-        Ok(result)
+        walk.set_sorting(Sort::TIME).map_err(g("log"))?;
+        let mut out = Vec::new();
+        for oid in walk.skip(offset).take(limit) {
+            let oid = oid.map_err(g("log"))?;
+            out.push(commit_info(&repo.find_commit(oid).map_err(g("log"))?));
+        }
+        Ok(out)
     }
 
     fn diff(&self, from: &CommitId, to: &CommitId) -> MosaicResult<DiffResult> {
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        super::diff::diff_commits(repo, from, to)
+        let repo = self.repo("diff")?;
+        let tree_of = |id: &CommitId| -> MosaicResult<Tree<'_>> {
+            repo.find_commit(parse_oid("diff", id)?)
+                .and_then(|c| c.tree())
+                .map_err(g("diff"))
+        };
+        let (a, b) = (tree_of(from)?, tree_of(to)?);
+        diff_trees(&repo, &a, &b)
     }
 
     fn file_history(&self, path: &ProjectPath) -> MosaicResult<Vec<CommitInfo>> {
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let mut walk = repo.revwalk().map_err(|error| MosaicError::git("create file history walk", error))?;
-        if walk.push_head().is_err() { return Ok(Vec::new()); }
-        walk.set_sorting(git2::Sort::TIME | git2::Sort::TOPOLOGICAL)
-            .map_err(|error| MosaicError::git("sort file history", error))?;
-        let mut result = Vec::new();
+        let repo = self.repo("file_history")?;
+        let mut walk = repo.revwalk().map_err(g("file_history"))?;
+        if walk.push_head().is_err() {
+            return Ok(Vec::new());
+        }
+        walk.set_sorting(Sort::TIME).map_err(g("file_history"))?;
+        let p = path.as_path();
+        let id_in = |c: &Commit<'_>| {
+            c.tree()
+                .ok()
+                .and_then(|t| t.get_path(p).ok())
+                .map(|e| e.id())
+        };
+        let mut out = Vec::new();
         for oid in walk {
-            let oid = oid.map_err(|error| MosaicError::git("walk file history", error))?;
-            let commit = repo.find_commit(oid).map_err(|error| MosaicError::git("read history commit", error))?;
-            let tree = commit.tree().map_err(|error| MosaicError::git("read history tree", error))?;
-            if tree.get_path(path.as_path()).is_ok() {
-                result.push(commit_info(&commit));
+            let c = repo
+                .find_commit(oid.map_err(g("file_history"))?)
+                .map_err(g("file_history"))?;
+            let here = id_in(&c);
+            if here.is_none() && c.parent_count() == 0 {
+                continue;
+            }
+            let before = c.parent(0).ok().and_then(|par| id_in(&par));
+            if here != before {
+                out.push(commit_info(&c));
             }
         }
-        Ok(result)
+        Ok(out)
     }
 
     fn blame(&self, path: &ProjectPath, range: Option<LineRange>) -> MosaicResult<Vec<BlameLine>> {
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let mut options = BlameOptions::new();
-        let blame = repo.blame_file(path.as_path(), Some(&mut options))
-            .map_err(|error| MosaicError::git("blame file", error))?;
-        let head = repo.head().map_err(|error| MosaicError::git("read HEAD", error))?;
-        let commit = head.peel_to_commit().map_err(|error| MosaicError::git("read HEAD commit", error))?;
-        let tree = commit.tree().map_err(|error| MosaicError::git("read HEAD tree", error))?;
-        let blob = tree.get_path(path.as_path()).ok()
-            .and_then(|entry| repo.find_blob(entry.id()).ok());
-        let contents = blob.map(|value| String::from_utf8_lossy(value.content()).into_owned()).unwrap_or_default();
-        let lines: Vec<_> = contents.lines().collect();
-        let start = range.map(|value| value.start.max(1)).unwrap_or(1);
-        let end = range.map(|value| value.end).unwrap_or(lines.len());
-        let mut result = Vec::new();
-        for line_number in start..=end.min(lines.len()) {
-            if let Some(hunk) = blame.get_line(line_number) {
-                let signature = hunk.orig_signature();
-                let commit_id = hunk.orig_commit_id();
-                result.push(BlameLine {
-                    line_number,
-                    commit: CommitId(commit_id.to_string()),
-                    author: Author {
-                        name: signature.name().unwrap_or("unknown").to_owned(),
-                        email: signature.email().unwrap_or("").to_owned(),
-                    },
-                    timestamp: signature.when().seconds(),
-                    content: lines.get(line_number - 1).copied().unwrap_or_default().to_owned(),
-                });
-            }
+        let repo = self.repo("blame")?;
+        let head = head_commit(&repo).ok_or_else(|| MosaicError::git("blame", "no commits yet"))?;
+        let entry = head
+            .tree()
+            .and_then(|t| t.get_path(path.as_path()))
+            .map_err(|_| MosaicError::not_found(path.as_path()))?;
+        let blob = repo.find_blob(entry.id()).map_err(g("blame"))?;
+        let text = String::from_utf8_lossy(blob.content()).into_owned();
+        let lines: Vec<&str> = text.lines().collect();
+        if lines.is_empty() {
+            return Ok(Vec::new());
         }
-        Ok(result)
+        let (start, end) = match range {
+            Some(r) => (r.start.max(1), r.end.min(lines.len())),
+            None => (1, lines.len()),
+        };
+        if start > end {
+            return Ok(Vec::new());
+        }
+        let mut opts = BlameOptions::new();
+        opts.min_line(start).max_line(end);
+        let blame = repo
+            .blame_file(path.as_path(), Some(&mut opts))
+            .map_err(g("blame"))?;
+        let mut out = Vec::new();
+        for n in start..=end {
+            let hunk = match blame.get_line(n) {
+                Some(h) => h,
+                None => continue,
+            };
+            let sig = hunk.final_signature();
+            out.push(BlameLine {
+                line_number: n,
+                commit: CommitId(hunk.final_commit_id().to_string()),
+                author: Author {
+                    name: sig.name().unwrap_or("").to_string(),
+                    email: sig.email().unwrap_or("").to_string(),
+                },
+                timestamp: sig.when().seconds(),
+                content: lines.get(n - 1).copied().unwrap_or("").to_string(),
+            });
+        }
+        Ok(out)
     }
 
     fn checkout_parallel(&self, commit: &CommitId, dest: &Path) -> MosaicResult<()> {
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let oid = Oid::from_str(&commit.0).map_err(|error| MosaicError::git("parse worktree commit", error))?;
-        let target = repo.find_commit(oid).map_err(|error| MosaicError::git("find worktree commit", error))?;
-        let short = &commit.0[..commit.0.len().min(10)];
-        let branch_name = format!("mosaicplus-worktree-{short}");
-        let branch = repo.branch(&branch_name, &target, true)
-        .map_err(|error| MosaicError::git("create worktree reference", error))?;
-        let reference = branch.into_reference();   // consome Branch, devolve Reference
-        let name = dest.file_name().and_then(|value| value.to_str()).unwrap_or("mosaicplus-worktree");
-        let mut options = WorktreeAddOptions::new();
-        options.reference(Some(&reference));
-        repo.worktree(name, dest, Some(&options))
-        .map_err(|error| MosaicError::git("create parallel worktree", error))?;
-        repo.worktree(name, dest, Some(&options))
-            .map_err(|error| MosaicError::git("create parallel worktree", error))?;
-        Ok(())
+        let repo = self.repo("checkout_parallel")?;
+        if dest.exists() {
+            let empty = std::fs::read_dir(dest)
+                .map(|mut d| d.next().is_none())
+                .unwrap_or(false);
+            if !empty {
+                return Err(MosaicError::AlreadyExists {
+                    path: dest.to_path_buf(),
+                });
+            }
+        }
+        let tree = repo
+            .find_commit(parse_oid("checkout_parallel", commit)?)
+            .and_then(|c| c.tree())
+            .map_err(g("checkout_parallel"))?;
+        std::fs::create_dir_all(dest)
+            .map_err(|e| MosaicError::io_from(Some(dest.to_path_buf()), e))?;
+        let mut cb = CheckoutBuilder::new();
+        cb.force()
+            .recreate_missing(true)
+            .update_index(false)
+            .target_dir(dest);
+        repo.checkout_tree(tree.as_object(), Some(&mut cb))
+            .map_err(g("checkout_parallel"))
     }
 
     fn restore(&self, commit: &CommitId) -> MosaicResult<()> {
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let object = repo.revparse_single(&commit.0)
-            .map_err(|error| MosaicError::git("resolve restore commit", error))?;
-        repo.reset(&object, ResetType::Hard, None)
-            .map_err(|error| MosaicError::git("reset working tree", error))?;
-        repo.checkout_head(Some(CheckoutBuilder::new().force()))
-            .map_err(|error| MosaicError::git("checkout restored tree", error))?;
+        let repo = self.repo("restore")?;
+        let target = repo
+            .find_commit(parse_oid("restore", commit)?)
+            .map_err(g("restore"))?;
+        let target_tree = target.tree().map_err(g("restore"))?;
+
+        // 1. Safety snapshot of the working tree. Only objects and a ref are
+        //    written; HEAD, the branch and the on-disk index stay untouched.
+        let mut snap_index = stage_all(&repo).map_err(g("restore"))?;
+        let snap_tree_id = snap_index.write_tree().map_err(g("restore"))?;
+        // `stage_all` only changed the in-memory index; drop that so the
+        // checkout below does not treat untracked files as tracked.
+        snap_index.read(true).map_err(g("restore"))?;
+        let snap_tree = repo.find_tree(snap_tree_id).map_err(g("restore"))?;
+        let sig = Self::signature(&repo)?;
+        let parent = head_commit(&repo);
+        let parents: Vec<&Commit<'_>> = parent.iter().collect();
+        let snap = repo
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "mosaic: pre-restore snapshot",
+                &snap_tree,
+                &parents,
+            )
+            .map_err(g("restore"))?;
+        let ts = sig.when().seconds();
+        let mut name = format!("refs/mosaic/pre-restore/{ts}");
+        let mut n = 1;
+        while repo.find_reference(&name).is_ok() {
+            name = format!("refs/mosaic/pre-restore/{ts}-{n}");
+            n += 1;
+        }
+        repo.reference(&name, snap, false, "mosaic pre-restore snapshot")
+            .map_err(g("restore"))?;
+
+        // 2. Force the working tree (and index) to the target tree.
+        let mut cb = CheckoutBuilder::new();
+        cb.force().remove_untracked(false).recreate_missing(true);
+        repo.checkout_tree(target_tree.as_object(), Some(&mut cb))
+            .map_err(g("restore"))?;
+
+        // Tracked files absent from the target must go (checkout may keep
+        // files that were only in the index).
+        if let Some(head) = head_commit(&repo) {
+            if let Ok(old_tree) = head.tree() {
+                let root = repo.workdir().map(Path::to_path_buf);
+                let mut stale = Vec::new();
+                let _ = old_tree.walk(git2::TreeWalkMode::PreOrder, |dir, entry| {
+                    if entry.kind() == Some(git2::ObjectType::Blob) {
+                        if let Some(name) = entry.name() {
+                            let rel = format!("{dir}{name}");
+                            if target_tree.get_path(Path::new(&rel)).is_err() {
+                                stale.push(rel);
+                            }
+                        }
+                    }
+                    git2::TreeWalkResult::Ok
+                });
+                if let Some(root) = root {
+                    for rel in stale {
+                        let _ = std::fs::remove_file(root.join(&rel));
+                    }
+                }
+            }
+        }
+        // Make the index mirror the target tree too (removing stale entries).
+        let mut index = repo.index().map_err(g("restore"))?;
+        index.read_tree(&target_tree).map_err(g("restore"))?;
+        index.write().map_err(g("restore"))?;
         Ok(())
     }
 
     fn clone_repo(&self, url: &str, dest: &Path, auth: GitAuth) -> MosaicResult<()> {
         let auth = self.resolve_auth(url, auth)?;
-        let mut builder = RepoBuilder::new();
-        let options = fetch_options(auth);   // sem `mut`
-        builder.fetch_options(options);      // por valor
-        builder.clone(url, dest).map_err(|error| {
-            if error.code() == git2::ErrorCode::Auth {
-                MosaicError::AuthRequired { remote: url.to_owned() }
-            } else {
-                MosaicError::git("clone repository", error)
-            }
-        })?;
+        let mut fo = FetchOptions::new();
+        fo.remote_callbacks(Self::callbacks(auth));
+        let repo = RepoBuilder::new()
+            .fetch_options(fo)
+            .clone(url, dest)
+            .map_err(|e| remote_err("clone", url, e))?;
+        ensure_exclude(&repo);
         Ok(())
     }
 
     fn push(&self, remote_name: &str, auth: GitAuth) -> MosaicResult<PushReport> {
         let auth = self.resolve_auth(remote_name, auth)?;
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let head = repo.head().map_err(|error| MosaicError::git("read push HEAD", error))?;
-        let branch = head.shorthand().ok_or_else(|| MosaicError::internal("HEAD has no branch name"))?;
-        let local_oid = head.target().ok_or_else(|| MosaicError::internal("HEAD has no target"))?;
-        let tracking = format!("refs/remotes/{remote_name}/{branch}");
-        let commits_pushed = repo.find_reference(&tracking).ok()
-            .and_then(|reference| reference.target())
-            .and_then(|remote_oid| repo.graph_ahead_behind(local_oid, remote_oid).ok())
-            .map(|(ahead, _)| ahead)
-            .unwrap_or(1);
-        let mut remote = repo.find_remote(remote_name)
-            .map_err(|error| MosaicError::git("find push remote", error))?;
-        let mut options = push_options(auth);
-        remote.push(&[format!("refs/heads/{branch}:refs/heads/{branch}")], Some(&mut options))
-            .map_err(|error| {
-                if error.code() == git2::ErrorCode::Auth { MosaicError::AuthRequired { remote: remote_name.to_owned() } }
-                else { MosaicError::git("push commits", error) }
-            })?;
-        Ok(PushReport { updated: commits_pushed > 0, commits_pushed })
+        let repo = self.repo("push")?;
+        let branch =
+            branch_name(&repo).ok_or_else(|| MosaicError::git("push", "no current branch"))?;
+        let head =
+            head_commit(&repo).ok_or_else(|| MosaicError::git("push", "nothing to push yet"))?;
+        let mut remote = repo
+            .find_remote(remote_name)
+            .map_err(|_| MosaicError::git("push", format!("no such remote: {remote_name}")))?;
+
+        let tracking = repo
+            .find_reference(&format!("refs/remotes/{remote_name}/{branch}"))
+            .ok()
+            .and_then(|r| r.target());
+        let ahead = match tracking {
+            Some(t) => repo
+                .graph_ahead_behind(head.id(), t)
+                .map(|(a, _)| a)
+                .unwrap_or(0),
+            None => count_range(&repo, head.id(), None),
+        };
+
+        let rejected: std::cell::RefCell<Option<String>> = std::cell::RefCell::new(None);
+        let mut cb = Self::callbacks(auth);
+        cb.push_update_reference(|refname, status| {
+            if let Some(msg) = status {
+                *rejected.borrow_mut() = Some(format!("{refname}: {msg}"));
+            }
+            Ok(())
+        });
+        let spec = format!("refs/heads/{branch}:refs/heads/{branch}");
+        {
+            let mut po = PushOptions::new();
+            po.remote_callbacks(cb);
+            remote
+                .push(&[spec.as_str()], Some(&mut po))
+                .map_err(|e| remote_err("push", remote_name, e))?;
+        }
+        if let Some(msg) = rejected.borrow_mut().take() {
+            return Err(MosaicError::git(
+                "push",
+                format!("rejected by remote ({msg})"),
+            ));
+        }
+        Ok(PushReport {
+            updated: ahead > 0,
+            commits_pushed: ahead,
+        })
     }
 
     fn pull(&self, remote_name: &str, auth: GitAuth) -> MosaicResult<PullReport> {
         let auth = self.resolve_auth(remote_name, auth)?;
-        let guard = self.repo_guard()?;
-        let repo = guard.as_ref().ok_or_else(|| MosaicError::internal("git repository is not open"))?;
-        let head = repo.head().map_err(|error| MosaicError::git("read pull HEAD", error))?;
-        let branch = head.shorthand().ok_or_else(|| MosaicError::internal("HEAD has no branch name"))?.to_owned();
-        let before = head.target().ok_or_else(|| MosaicError::internal("HEAD has no target"))?;
-        let mut remote = repo.find_remote(remote_name)
-            .map_err(|error| MosaicError::git("find pull remote", error))?;
-        let mut options = fetch_options(auth);
-        remote.fetch(&[branch.as_str()], Some(&mut options), None)
-            .map_err(|error| {
-                if error.code() == git2::ErrorCode::Auth { MosaicError::AuthRequired { remote: remote_name.to_owned() } }
-                else { MosaicError::git("fetch remote", error) }
-            })?;
-        let fetch_head = repo.find_reference("FETCH_HEAD")
-            .map_err(|error| MosaicError::git("read FETCH_HEAD", error))?;
-        let fetch_commit = fetch_head.peel_to_commit()
-            .map_err(|error| MosaicError::git("resolve fetched commit", error))?;
-        let annotated = repo.find_annotated_commit(fetch_commit.id())
-            .map_err(|error| MosaicError::git("annotate fetched commit", error))?;
-        let (analysis, _) = repo.merge_analysis(&[&annotated])
-            .map_err(|error| MosaicError::git("analyze pull merge", error))?;
-
-        if analysis.is_up_to_date() {
-            return Ok(PullReport::default());
+        let dirty = self.status()?;
+        if dirty.total() > 0 {
+            return Err(MosaicError::git(
+                "pull",
+                "you have uncommitted changes; commit them before pulling",
+            ));
         }
-        if analysis.is_fast_forward() {
-            let ref_name = format!("refs/heads/{branch}");
-            let commits_pulled = repo.graph_ahead_behind(before, fetch_commit.id())
-                .map(|(_, behind)| behind).unwrap_or(1);
-            let mut reference = repo.find_reference(&ref_name)
-                .map_err(|error| MosaicError::git("find local branch", error))?;
-            reference.set_target(fetch_commit.id(), "fast-forward")
-                .map_err(|error| MosaicError::git("fast-forward branch", error))?;
-            repo.set_head(&ref_name).map_err(|error| MosaicError::git("set pull HEAD", error))?;
-            repo.checkout_head(Some(CheckoutBuilder::new().force()))
-                .map_err(|error| MosaicError::git("checkout pulled tree", error))?;
-            return Ok(PullReport { updated: true, commits_pulled, conflicts: Vec::new() });
-        }
+        let repo = self.repo("pull")?;
+        let branch =
+            branch_name(&repo).ok_or_else(|| MosaicError::git("pull", "no current branch"))?;
+        let mut remote = repo
+            .find_remote(remote_name)
+            .map_err(|_| MosaicError::git("pull", format!("no such remote: {remote_name}")))?;
+        let tracking = format!("refs/remotes/{remote_name}/{branch}");
+        let spec = format!("+refs/heads/{branch}:{tracking}");
+        let mut fo = FetchOptions::new();
+        fo.remote_callbacks(Self::callbacks(auth));
+        remote
+            .fetch(&[spec.as_str()], Some(&mut fo), None)
+            .map_err(|e| remote_err("pull", remote_name, e))?;
 
-        let mut merge_options = MergeOptions::new();
-        repo.merge(&[&annotated], Some(&mut merge_options), None)
-            .map_err(|error| MosaicError::git("merge fetched commits", error))?;
-        let mut index = repo.index().map_err(|error| MosaicError::git("read merge index", error))?;
+        let their_oid = match repo.find_reference(&tracking).ok().and_then(|r| r.target()) {
+            Some(o) => o,
+            None => {
+                return Ok(PullReport {
+                    updated: false,
+                    commits_pulled: 0,
+                    conflicts: vec![],
+                })
+            }
+        };
+        let annotated = repo.find_annotated_commit(their_oid).map_err(g("pull"))?;
+        let (analysis, _) = repo.merge_analysis(&[&annotated]).map_err(g("pull"))?;
+        let local = head_commit(&repo);
+
+        if analysis.contains(MergeAnalysis::ANALYSIS_UP_TO_DATE) {
+            return Ok(PullReport {
+                updated: false,
+                commits_pulled: 0,
+                conflicts: vec![],
+            });
+        }
+        if analysis.contains(MergeAnalysis::ANALYSIS_UNBORN)
+            || analysis.contains(MergeAnalysis::ANALYSIS_FASTFORWARD)
+        {
+            let pulled = count_range(&repo, their_oid, local.as_ref().map(Commit::id));
+            let refname = format!("refs/heads/{branch}");
+            repo.reference(&refname, their_oid, true, "mosaic pull: fast-forward")
+                .map_err(g("pull"))?;
+            repo.set_head(&refname).map_err(g("pull"))?;
+            let mut cb = CheckoutBuilder::new();
+            cb.force();
+            repo.checkout_head(Some(&mut cb)).map_err(g("pull"))?;
+            return Ok(PullReport {
+                updated: true,
+                commits_pulled: pulled,
+                conflicts: vec![],
+            });
+        }
+        let local =
+            local.ok_or_else(|| MosaicError::git("pull", "no local commit to merge into"))?;
+
+        let mut cb = CheckoutBuilder::new();
+        cb.safe();
+        repo.merge(&[&annotated], None, Some(&mut cb))
+            .map_err(g("pull"))?;
+        let mut index = repo.index().map_err(g("pull"))?;
         if index.has_conflicts() {
-            let mut conflicts = Vec::new();
-            if let Ok(items) = index.conflicts() {
-                for conflict in items.flatten() {
-                    if let Some(entry) = conflict.their.or(conflict.our).or(conflict.ancestor) {
-                        if let Ok(path) = std::str::from_utf8(&entry.path) {
-                            if let Ok(path) = ProjectPath::new(path) { conflicts.push(path); }
+            let mut conflicts: Vec<ProjectPath> = Vec::new();
+            if let Ok(iter) = index.conflicts() {
+                for c in iter.flatten() {
+                    let entry = c.our.as_ref().or(c.their.as_ref()).or(c.ancestor.as_ref());
+                    if let Some(e) = entry {
+                        if let Ok(p) = ProjectPath::new(String::from_utf8_lossy(&e.path).as_ref()) {
+                            if !conflicts.contains(&p) {
+                                conflicts.push(p);
+                            }
                         }
                     }
                 }
             }
-            repo.cleanup_state().map_err(|error| MosaicError::git("clean merge state", error))?;
-            return Ok(PullReport { updated: false, commits_pulled: 0, conflicts });
+            // Never leave the repository mid-merge.
+            repo.cleanup_state().map_err(g("pull"))?;
+            let mut reset = CheckoutBuilder::new();
+            reset.force().remove_untracked(false);
+            repo.checkout_head(Some(&mut reset)).map_err(g("pull"))?;
+            conflicts.sort();
+            return Ok(PullReport {
+                updated: false,
+                commits_pulled: 0,
+                conflicts,
+            });
         }
-
-        let tree_id = index.write_tree().map_err(|error| MosaicError::git("write merge tree", error))?;
-        let tree = repo.find_tree(tree_id).map_err(|error| MosaicError::git("read merge tree", error))?;
-        let local = repo.find_commit(before).map_err(|error| MosaicError::git("read local merge parent", error))?;
-        let signature = repo.signature().map_err(|error| MosaicError::git("read git signature", error))?;
-        repo.commit(Some("HEAD"), &signature, &signature, "Merge remote changes", &tree, &[&local, &fetch_commit])
-            .map_err(|error| MosaicError::git("commit merge", error))?;
-        repo.cleanup_state().map_err(|error| MosaicError::git("clean merge state", error))?;
-        Ok(PullReport { updated: true, commits_pulled: 1, conflicts: Vec::new() })
+        let tree_id = index.write_tree().map_err(g("pull"))?;
+        index.write().map_err(g("pull"))?;
+        let tree = repo.find_tree(tree_id).map_err(g("pull"))?;
+        let theirs = repo.find_commit(their_oid).map_err(g("pull"))?;
+        let sig = Self::signature(&repo)?;
+        let msg = format!("Merge branch '{branch}' of {remote_name}");
+        repo.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &[&local, &theirs])
+            .map_err(g("pull"))?;
+        repo.cleanup_state().map_err(g("pull"))?;
+        let pulled = count_range(&repo, their_oid, Some(local.id()));
+        Ok(PullReport {
+            updated: true,
+            commits_pulled: pulled,
+            conflicts: vec![],
+        })
     }
-}
-
-fn commit_info(commit: &git2::Commit<'_>) -> CommitInfo {
-    let signature = commit.author();
-    let id = commit.id().to_string();
-    CommitInfo {
-        short_id: id.chars().take(10).collect(),
-        id: CommitId(id),
-        message: commit.message().unwrap_or("").to_owned(),
-        author: Author {
-            name: signature.name().unwrap_or("unknown").to_owned(),
-            email: signature.email().unwrap_or("").to_owned(),
-        },
-        timestamp: commit.time().seconds(),
-    }
-}
-
-fn remote_callbacks(auth: GitAuth) -> RemoteCallbacks<'static> {
-    let mut callbacks = RemoteCallbacks::new();
-    callbacks.credentials(move |_url, username_from_url, allowed: CredentialType| {
-        match &auth {
-            GitAuth::SshAgent if allowed.contains(CredentialType::SSH_KEY) => {
-                Cred::ssh_key_from_agent(username_from_url.unwrap_or("git"))
-            }
-            GitAuth::SshKey { key_path } if allowed.contains(CredentialType::SSH_KEY) => {
-                Cred::ssh_key(username_from_url.unwrap_or("git"), None, key_path, None)
-            }
-            GitAuth::Token { token } if allowed.contains(CredentialType::USER_PASS_PLAINTEXT) => {
-                Cred::userpass_plaintext(username_from_url.unwrap_or("x-access-token"), token)
-            }
-            GitAuth::None => Cred::default(),
-            _ => Err(git2::Error::from_str("credential type is not supported by the configured auth method")),
-        }
-    });
-    callbacks
-}
-
-fn fetch_options(auth: GitAuth) -> FetchOptions<'static> {
-    let mut options = FetchOptions::new();
-    options.remote_callbacks(remote_callbacks(auth));
-    options
-}
-
-fn push_options(auth: GitAuth) -> PushOptions<'static> {
-    let mut options = PushOptions::new();
-    options.remote_callbacks(remote_callbacks(auth));
-    options
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::modules::git::StatusCache;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    #[test]
-    fn init_status_commit_and_log() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = Git2Backend::new();
-        backend.open_or_init(dir.path()).unwrap();
-        std::fs::write(dir.path().join("chapter.md"), "# Chapter\n").unwrap();
-        let status = backend.status().unwrap();
-        assert!(status.untracked.iter().any(|path| path.to_string_lossy() == "chapter.md"));
-        backend.commit("initial", &Author { name: "Mosaic Test".into(), email: "test@example.invalid".into() }).unwrap();
-        let status = backend.status().unwrap();
-        assert!(status.modified.is_empty());
-        assert!(status.added.is_empty());
-        assert!(status.deleted.is_empty());
-        assert!(status.untracked.is_empty());
-        assert_eq!(backend.log(10, 0).unwrap().len(), 1);
+    use super::*;
+    use crate::modules::paths::ProjectPath;
+
+    fn author() -> Author {
+        Author {
+            name: "Ana".into(),
+            email: "ana@example.com".into(),
+        }
+    }
+
+    fn init() -> (tempfile::TempDir, Git2Backend) {
+        let dir = tempfile::tempdir().expect("tmp");
+        let git = Git2Backend::new();
+        git.open_or_init(dir.path()).expect("init");
+        (dir, git)
+    }
+
+    fn put(dir: &Path, rel: &str, content: &str) {
+        let p = dir.join(rel);
+        std::fs::create_dir_all(p.parent().expect("parent")).expect("mkdir");
+        std::fs::write(p, content).expect("write");
+    }
+
+    fn pp(s: &str) -> ProjectPath {
+        ProjectPath::new(s).expect("path")
     }
 
     #[test]
-    fn status_cache_stores_and_invalidates() {
-        let dir = tempfile::tempdir().unwrap();
-        let backend = Git2Backend::new();
-        backend.open_or_init(dir.path()).unwrap();
-        let cache = StatusCache::new();
-        assert!(cache.get().is_none());
-        cache.refresh(&backend).unwrap();
-        assert!(cache.get().is_some());
-        cache.invalidate();
-        assert!(cache.get().is_none());
+    fn init_untracked_commit_clean_log() {
+        let (dir, git) = init();
+        assert_eq!(git.status().expect("s").branch.as_deref(), Some("main"));
+        assert!(git.log(10, 0).expect("log").is_empty());
+        assert!(matches!(
+            git.commit("empty", &author()),
+            Err(MosaicError::Git { .. })
+        ));
+        put(dir.path(), "a.md", "hello");
+        put(dir.path(), "sub/b.md", "world");
+        let s = git.status().expect("s");
+        assert_eq!(s.untracked.len(), 2);
+        assert_eq!(s.total(), 2);
+        let c = git.commit("first", &author()).expect("commit");
+        assert_eq!(c.message, "first");
+        assert_eq!(c.author, author());
+        assert_eq!(c.short_id.len(), 7);
+        assert_eq!(git.status().expect("s").total(), 0);
+        let log = git.log(10, 0).expect("log");
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].id, c.id);
+        assert!(git.log(10, 1).expect("log").is_empty());
+        assert!(matches!(
+            git.commit("  ", &author()),
+            Err(MosaicError::Git { .. })
+        ));
+    }
+
+    #[test]
+    fn commit_with_nothing_is_idempotent_and_stages_deletions() {
+        let (dir, git) = init();
+        put(dir.path(), "a.md", "x");
+        put(dir.path(), "b.md", "y");
+        let c1 = git.commit("one", &author()).expect("c1");
+        assert_eq!(git.commit("again", &author()).expect("again").id, c1.id);
+        assert_eq!(git.log(10, 0).expect("log").len(), 1);
+        std::fs::remove_file(dir.path().join("b.md")).expect("rm");
+        put(dir.path(), "a.md", "changed");
+        let s = git.status().expect("s");
+        assert_eq!((s.modified.len(), s.deleted.len()), (1, 1));
+        let c2 = git.commit("two", &author()).expect("c2");
+        assert_ne!(c2.id, c1.id);
+        let d = git.diff(&c1.id, &c2.id).expect("diff");
+        assert_eq!(d.files.len(), 2);
+    }
+
+    #[test]
+    fn temp_files_are_excluded_without_touching_gitignore() {
+        let (dir, git) = init();
+        put(dir.path(), ".mosaic-tmp-abc", "tmp");
+        put(dir.path(), "a.md", "x");
+        assert_eq!(git.status().expect("s").untracked, vec![pp("a.md")]);
+        assert!(!dir.path().join(".gitignore").exists());
+        let exclude = std::fs::read_to_string(dir.path().join(".git/info/exclude")).expect("ex");
+        assert!(exclude.contains(".mosaic-tmp-*"));
+        git.open_or_init(dir.path()).expect("reopen");
+        let again = std::fs::read_to_string(dir.path().join(".git/info/exclude")).expect("ex");
+        assert_eq!(
+            again.matches(".mosaic-tmp-*").count(),
+            1,
+            "no duplicate rule"
+        );
+    }
+
+    const CANVAS_A: &str = r#"{"schemaVersion":1,"pieces":{"a.md":{"x":0,"y":0,"w":10,"h":10,"collapsed":false}},"connections":[],"viewState":{"panX":0,"panY":0,"zoom":1}}"#;
+    const CANVAS_B: &str = r#"{"schemaVersion":1,"pieces":{"a.md":{"x":50,"y":0,"w":10,"h":10,"collapsed":false},"b.md":{"x":0,"y":0,"w":10,"h":10,"collapsed":false}},"connections":[],"viewState":{"panX":0,"panY":0,"zoom":1}}"#;
+
+    #[test]
+    fn diff_has_text_and_canvas_diff_and_survives_bad_json() {
+        let (dir, git) = init();
+        put(dir.path(), "chars/chars.json", CANVAS_A);
+        put(dir.path(), "chars/a.md", "line1\n");
+        put(dir.path(), "blob.bin", "\u{0}\u{1}\u{2}binary");
+        let c1 = git.commit("one", &author()).expect("c1");
+        put(dir.path(), "chars/chars.json", CANVAS_B);
+        put(dir.path(), "chars/a.md", "line1\nline2\n");
+        let c2 = git.commit("two", &author()).expect("c2");
+        let d = git.diff(&c1.id, &c2.id).expect("diff");
+        let canvas = d
+            .files
+            .iter()
+            .find(|f| f.path == pp("chars/chars.json"))
+            .expect("canvas file");
+        let cd = canvas.canvas.as_ref().expect("semantic diff");
+        assert_eq!(cd.added_pieces, vec![pp("chars/b.md")]);
+        assert_eq!(cd.moved.len(), 1);
+        let md = d
+            .files
+            .iter()
+            .find(|f| f.path == pp("chars/a.md"))
+            .expect("md");
+        assert!(md.textual.contains("+line2"));
+        assert!(md.canvas.is_none());
+
+        put(dir.path(), "chars/chars.json", "{broken");
+        let c3 = git.commit("three", &author()).expect("c3");
+        let d = git
+            .diff(&c2.id, &c3.id)
+            .expect("diff never fails on bad json");
+        let f = d
+            .files
+            .iter()
+            .find(|f| f.path == pp("chars/chars.json"))
+            .expect("f");
+        assert!(f.canvas.is_none());
+        assert!(f.textual.contains("broken"));
+
+        assert!(git.diff(&CommitId("nothex".into()), &c3.id).is_err());
+    }
+
+    #[test]
+    fn binary_diff_is_reported_as_such() {
+        let (dir, git) = init();
+        std::fs::write(dir.path().join("x.bin"), [0u8, 1, 2, 3]).expect("w");
+        let c1 = git.commit("one", &author()).expect("c1");
+        std::fs::write(dir.path().join("x.bin"), [0u8, 9, 9, 9, 9]).expect("w");
+        let c2 = git.commit("two", &author()).expect("c2");
+        let d = git.diff(&c1.id, &c2.id).expect("diff");
+        assert_eq!(d.files[0].textual, "Binary files differ");
+    }
+
+    #[test]
+    fn file_history_and_blame() {
+        let (dir, git) = init();
+        put(dir.path(), "a.md", "one\ntwo\n");
+        put(dir.path(), "other.md", "x");
+        let c1 = git.commit("c1", &author()).expect("c1");
+        put(dir.path(), "other.md", "y");
+        git.commit("c2", &author()).expect("c2");
+        put(dir.path(), "a.md", "one\nTWO\nthree\n");
+        let c3 = git
+            .commit(
+                "c3",
+                &Author {
+                    name: "Bob".into(),
+                    email: "bob@example.com".into(),
+                },
+            )
+            .expect("c3");
+        let hist = git.file_history(&pp("a.md")).expect("hist");
+        assert_eq!(
+            hist.iter().map(|c| c.message.as_str()).collect::<Vec<_>>(),
+            ["c3", "c1"]
+        );
+        let blame = git.blame(&pp("a.md"), None).expect("blame");
+        assert_eq!(blame.len(), 3);
+        assert_eq!(blame[0].commit, c1.id);
+        assert_eq!(blame[1].commit, c3.id);
+        assert_eq!(blame[1].author.name, "Bob");
+        assert_eq!(blame[1].content, "TWO");
+        let part = git
+            .blame(&pp("a.md"), Some(LineRange { start: 2, end: 3 }))
+            .expect("part");
+        assert_eq!(
+            part.iter().map(|l| l.line_number).collect::<Vec<_>>(),
+            [2, 3]
+        );
+        assert!(matches!(
+            git.blame(&pp("nope.md"), None),
+            Err(MosaicError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn checkout_parallel_leaves_main_tree_untouched() {
+        let (dir, git) = init();
+        put(dir.path(), "a.md", "v1");
+        put(dir.path(), "sub/b.md", "b1");
+        let c1 = git.commit("one", &author()).expect("c1");
+        put(dir.path(), "a.md", "v2");
+        git.commit("two", &author()).expect("c2");
+        put(dir.path(), "a.md", "uncommitted");
+        let parent = tempfile::tempdir().expect("p");
+        let dest = parent.path().join("version");
+        git.checkout_parallel(&c1.id, &dest).expect("checkout");
+        assert_eq!(std::fs::read_to_string(dest.join("a.md")).expect("r"), "v1");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("sub/b.md")).expect("r"),
+            "b1"
+        );
+        assert!(!dest.join(".git").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.md")).expect("r"),
+            "uncommitted"
+        );
+        assert!(!dir.path().join(".git/worktrees").exists());
+        let s = git.status().expect("s");
+        assert_eq!(s.modified, vec![pp("a.md")], "main repo state is unchanged");
+        assert!(matches!(
+            git.checkout_parallel(&c1.id, &dest),
+            Err(MosaicError::AlreadyExists { .. })
+        ));
+        let empty = parent.path().join("empty");
+        std::fs::create_dir(&empty).expect("mk");
+        git.checkout_parallel(&c1.id, &empty)
+            .expect("empty dest is fine");
+    }
+
+    #[test]
+    fn restore_snapshots_then_restores_without_moving_head() {
+        let (dir, git) = init();
+        put(dir.path(), "a.md", "v1");
+        put(dir.path(), "gone.md", "will be absent later");
+        let c1 = git.commit("one", &author()).expect("c1");
+        put(dir.path(), "a.md", "v2");
+        put(dir.path(), "new.md", "added later");
+        std::fs::remove_file(dir.path().join("gone.md")).expect("rm");
+        let c2 = git.commit("two", &author()).expect("c2");
+        put(dir.path(), "a.md", "unsaved work in progress");
+        put(dir.path(), "draft.md", "untracked draft");
+
+        git.restore(&c1.id).expect("restore");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.md")).expect("r"),
+            "v1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("gone.md")).expect("r"),
+            "will be absent later"
+        );
+        assert!(
+            !dir.path().join("new.md").exists(),
+            "tracked file absent from target is removed"
+        );
+        assert!(
+            dir.path().join("draft.md").exists(),
+            "untracked files are not deleted"
+        );
+        // HEAD did not move and no commit was created.
+        let log = git.log(10, 0).expect("log");
+        assert_eq!(log[0].id, c2.id);
+        assert_eq!(log.len(), 2);
+        // The safety snapshot holds the pre-restore working tree.
+        let repo = Repository::open(dir.path()).expect("open");
+        let refs: Vec<_> = repo
+            .references_glob("refs/mosaic/pre-restore/*")
+            .expect("glob")
+            .flatten()
+            .collect();
+        assert_eq!(refs.len(), 1);
+        let snap = refs[0].peel_to_commit().expect("snap commit");
+        let tree = snap.tree().expect("tree");
+        let blob = repo
+            .find_blob(tree.get_path(Path::new("a.md")).expect("a").id())
+            .expect("blob");
+        assert_eq!(blob.content(), b"unsaved work in progress");
+        assert!(
+            tree.get_path(Path::new("draft.md")).is_ok(),
+            "untracked draft is in the snapshot"
+        );
+        // The author can now commit the restored state (or not).
+        assert!(git.status().expect("s").total() > 0);
+        // A second restore never overwrites the first snapshot.
+        git.restore(&c2.id).expect("restore again");
+        assert_eq!(
+            repo.references_glob("refs/mosaic/pre-restore/*")
+                .expect("g")
+                .count(),
+            2
+        );
+    }
+
+    fn bare_remote(path: &Path) {
+        Repository::init_opts(
+            path,
+            RepositoryInitOptions::new().bare(true).initial_head("main"),
+        )
+        .expect("bare");
+    }
+
+    fn remote_with_clone() -> (tempfile::TempDir, tempfile::TempDir, Git2Backend, PathBuf) {
+        let remote_dir = tempfile::tempdir().expect("remote");
+        bare_remote(remote_dir.path());
+        let (dir, git) = init();
+        let url = remote_dir.path().to_string_lossy().into_owned();
+        Repository::open(dir.path())
+            .expect("o")
+            .remote("origin", &url)
+            .expect("remote");
+        (remote_dir, dir, git, remote_dir_path(&url))
+    }
+
+    fn remote_dir_path(s: &str) -> PathBuf {
+        PathBuf::from(s)
+    }
+
+    #[test]
+    fn push_clone_and_fast_forward_pull() {
+        let (remote_dir, dir, git, url) = remote_with_clone();
+        put(dir.path(), "a.md", "one");
+        git.commit("c1", &author()).expect("c1");
+        put(dir.path(), "a.md", "two");
+        git.commit("c2", &author()).expect("c2");
+        let r = git.push("origin", GitAuth::None).expect("push");
+        assert_eq!(
+            r,
+            PushReport {
+                updated: true,
+                commits_pushed: 2
+            }
+        );
+        let again = git.push("origin", GitAuth::None).expect("push again");
+        assert_eq!(
+            again,
+            PushReport {
+                updated: false,
+                commits_pushed: 0
+            }
+        );
+        assert!(matches!(
+            git.push("nope", GitAuth::None),
+            Err(MosaicError::Git { .. })
+        ));
+
+        // second clone, then fast-forward pull after a new push
+        let parent = tempfile::tempdir().expect("p");
+        let dest = parent.path().join("clone");
+        git.clone_repo(&url.to_string_lossy(), &dest, GitAuth::None)
+            .expect("clone");
+        let other = Git2Backend::new();
+        other.open_or_init(&dest).expect("open clone");
+        assert_eq!(
+            std::fs::read_to_string(dest.join("a.md")).expect("r"),
+            "two"
+        );
+        assert!(dest.join(".git/info/exclude").exists());
+
+        put(dir.path(), "a.md", "three");
+        git.commit("c3", &author()).expect("c3");
+        git.push("origin", GitAuth::None).expect("push3");
+        let pr = other.pull("origin", GitAuth::None).expect("pull");
+        assert_eq!(
+            pr,
+            PullReport {
+                updated: true,
+                commits_pulled: 1,
+                conflicts: vec![]
+            }
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("a.md")).expect("r"),
+            "three"
+        );
+        let up = other.pull("origin", GitAuth::None).expect("pull again");
+        assert!(!up.updated);
+        drop(remote_dir);
+    }
+
+    #[test]
+    fn pull_refuses_with_uncommitted_changes() {
+        let (_remote, dir, git, _url) = remote_with_clone();
+        put(dir.path(), "a.md", "one");
+        git.commit("c1", &author()).expect("c1");
+        git.push("origin", GitAuth::None).expect("push");
+        put(dir.path(), "a.md", "dirty");
+        assert!(matches!(
+            git.pull("origin", GitAuth::None),
+            Err(MosaicError::Git { .. })
+        ));
+    }
+
+    #[test]
+    fn diverged_pull_merges_cleanly_or_aborts_on_conflict() {
+        let (_remote, dir, git, url) = remote_with_clone();
+        put(dir.path(), "a.md", "base\n");
+        put(dir.path(), "b.md", "base\n");
+        git.commit("base", &author()).expect("base");
+        git.push("origin", GitAuth::None).expect("push");
+
+        let parent = tempfile::tempdir().expect("p");
+        let dest = parent.path().join("other");
+        git.clone_repo(&url.to_string_lossy(), &dest, GitAuth::None)
+            .expect("clone");
+        let other = Git2Backend::new();
+        other.open_or_init(&dest).expect("open");
+
+        // Clean diverge: different files.
+        put(dir.path(), "b.md", "from first\n");
+        git.commit("first edits b", &author()).expect("c");
+        git.push("origin", GitAuth::None).expect("push");
+        put(&dest, "c.md", "from other\n");
+        other.commit("other adds c", &author()).expect("c");
+        let merged = other.pull("origin", GitAuth::None).expect("merge");
+        assert!(merged.updated && merged.conflicts.is_empty());
+        assert_eq!(
+            std::fs::read_to_string(dest.join("b.md")).expect("r"),
+            "from first\n"
+        );
+        assert!(dest.join("c.md").exists());
+        assert_eq!(other.status().expect("s").total(), 0);
+
+        // Conflicting diverge: both edit a.md.
+        put(dir.path(), "a.md", "first version\n");
+        git.commit("first edits a", &author()).expect("c");
+        git.push("origin", GitAuth::None).expect("push");
+        put(&dest, "a.md", "other version\n");
+        let head_before = other.log(1, 0).expect("log")[0].id.clone();
+        other.commit("other edits a", &author()).expect("c");
+        let head_before_pull = other.log(1, 0).expect("log")[0].id.clone();
+        assert_ne!(head_before, head_before_pull);
+        let report = other
+            .pull("origin", GitAuth::None)
+            .expect("pull reports conflict");
+        assert!(!report.updated);
+        assert_eq!(report.conflicts, vec![pp("a.md")]);
+        // clean state: not mid-merge, file untouched, HEAD unchanged
+        let repo = Repository::open(&dest).expect("open");
+        assert_eq!(repo.state(), git2::RepositoryState::Clean);
+        assert_eq!(
+            std::fs::read_to_string(dest.join("a.md")).expect("r"),
+            "other version\n"
+        );
+        assert_eq!(other.log(1, 0).expect("log")[0].id, head_before_pull);
+        assert_eq!(other.status().expect("s").total(), 0);
+        assert!(!std::fs::read_to_string(dest.join("a.md"))
+            .expect("r")
+            .contains("<<<<"));
+    }
+
+    struct CountingProvider(AtomicUsize);
+    impl CredentialsProvider for CountingProvider {
+        fn load(&self, _remote: &str) -> MosaicResult<GitAuth> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(GitAuth::None)
+        }
+    }
+
+    #[test]
+    fn provider_is_called_once_per_remote_operation_and_explicit_auth_wins() {
+        let remote_dir = tempfile::tempdir().expect("remote");
+        bare_remote(remote_dir.path());
+        let provider = Arc::new(CountingProvider(AtomicUsize::new(0)));
+        let git = Git2Backend::with_credentials(provider.clone());
+        let dir = tempfile::tempdir().expect("d");
+        git.open_or_init(dir.path()).expect("init");
+        Repository::open(dir.path())
+            .expect("o")
+            .remote("origin", &remote_dir.path().to_string_lossy())
+            .expect("remote");
+        put(dir.path(), "a.md", "x");
+        git.commit("c", &author()).expect("c");
+        git.push("origin", GitAuth::None).expect("push");
+        assert_eq!(provider.0.load(Ordering::SeqCst), 1);
+        git.pull("origin", GitAuth::None).expect("pull");
+        assert_eq!(provider.0.load(Ordering::SeqCst), 2);
+        git.push("origin", GitAuth::Token { token: "t".into() })
+            .expect("explicit");
+        assert_eq!(
+            provider.0.load(Ordering::SeqCst),
+            2,
+            "explicit auth skips the provider"
+        );
+    }
+
+    #[test]
+    fn auth_debug_redacts_token() {
+        let s = format!(
+            "{:?}",
+            GitAuth::Token {
+                token: "super-secret".into()
+            }
+        );
+        assert!(!s.contains("super-secret"));
+        assert!(s.contains("redacted"));
+    }
+
+    #[test]
+    fn unopened_backend_reports_a_git_error() {
+        let git = Git2Backend::new();
+        assert!(matches!(git.status(), Err(MosaicError::Git { .. })));
     }
 }
