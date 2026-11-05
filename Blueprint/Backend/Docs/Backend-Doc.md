@@ -1,332 +1,998 @@
-# MosaicPlus Backend Documentation
+# MosaicPlus Backend — Technical Documentation
 
-## 1. Scope
+Rust backend of the MosaicPlus desktop application (Tauri 2). It owns the project's files, keeps them consistent between memory and disk, versions them with Git, and exports them to Markdown and Word. The React/TypeScript frontend talks to it only through the typed bridge in `src/backend/` (`commands.ts`, `events.ts`, `types.ts`, `errors.ts`, `invoke.ts`).
 
-This document describes the backend currently implemented in `src-tauri/src`. The backend is a Rust library integrated with Tauri: the React interface calls IPC commands, while Rust keeps project state in memory, persists changes to disk, watches for external changes, performs Git operations, and generates exports.
+> **Source of truth for the wire format:** the TypeScript bridge. The Rust types are written to match it, and `tests/contract.rs` fails if they drift. Field names on the wire are **snake_case**.
 
-The code is the source of truth. [Module Architecture](../Module%20Architecture.md) and [Module Internal Architecture](../Module%20Internal%20Architecture.md) provide useful context, but they also include proposed decisions that do not match the current code. Important differences are documented at the end.
+## Table of contents
 
-## 2. Overview
+1. [Overview](#1-overview)
+2. [Getting started](#2-getting-started)
+3. [Architecture](#3-architecture)
+4. [Design principles and invariants](#4-design-principles-and-invariants)
+5. [Module reference](#5-module-reference)
+    - [error](#51-error) · [paths](#52-paths) · [fs](#53-fs) · [canvas](#54-canvas) · [persist](#55-persist)
+    - [store](#56-store) · [git](#57-git) · [export](#58-export) · [project](#59-project) · [ipc](#510-ipc) · [lib.rs](#511-librs)
+6. [IPC reference](#6-ipc-reference)
+7. [Key flows](#7-key-flows)
+8. [On-disk formats](#8-on-disk-formats)
+9. [Configuration and tunables](#9-configuration-and-tunables)
+10. [Concurrency model](#10-concurrency-model)
+11. [Testing and quality gates](#11-testing-and-quality-gates)
+12. [Extending the backend](#12-extending-the-backend)
+13. [Frontend usage examples](#13-frontend-usage-examples)
+14. [Limitations and known gaps](#14-limitations-and-known-gaps)
 
-The backend is organized into acyclic modules by responsibility:
+---
 
-```mermaid
-flowchart TD
-  Main[main.rs] --> Lib[lib.rs: Tauri composition]
-  Lib --> IPC[ipc: commands and events]
-  IPC --> Project[project: lifecycle and orchestration]
-  IPC --> Export[export: file generation]
-  Project --> Store[store: in-memory project state]
-  Project --> Persist[persist: queue and worker]
-  Project --> FS[fs: filesystem and watcher]
-  Project --> Git[git: Git operations]
-  Store --> Canvas[canvas: format and semantics]
-  Store --> FS
-  Store --> Paths[paths: relative paths and entries]
-  Store --> Persist
-  Persist --> FS
-  Git --> Canvas
-  Export --> Store
-  Export --> Canvas
-  Export --> FS
-  FS --> Paths
-  Canvas --> Paths
-  Error[error] -. shared errors .-> IPC
-  Error -.-> Project
-  Error -.-> Store
-```
+## 1. Overview
 
-The `store` is the data source queried by the frontend for file contents, the project tree, and canvas metadata. Writes first update in-memory state and are then queued for asynchronous persistence. Git operates on the on-disk working tree, so composite operations such as commits flush the queue before invoking Git.
+MosaicPlus is a writing tool. A **project** is a normal folder on disk containing Markdown documents (_pieces_), optional **canvases** (a folder whose pieces are laid out spatially and connected by labeled arrows), and a Git repository. The backend provides:
 
-Tauri-specific code is concentrated in `lib.rs` and `modules/ipc`. Domain modules do not directly depend on the Tauri runtime.
-
-## 3. Entry Point, Configuration, and Dependencies
-
-### `src/main.rs`
-
-This is the binary entry point. Windows release builds disable the console window, then call `mosaicplus_lib::run()`. It contains no domain logic.
-
-### `src/lib.rs`
-
-It exports `modules` and, with the `tauri-app` feature, defines `run()`:
-
-1. Creates a `tokio::sync::broadcast` channel with a capacity of 256 for domain events.
-2. Creates `AppState` and manages it through Tauri.
-3. Registers the IPC commands.
-4. Registers the Tauri FS and Dialog plugins.
-5. Starts the task that converts domain events to Tauri events during `setup`.
-6. On shutdown, intercepts `ExitRequested`, takes the project out of app state, and attempts to close it in an asynchronous task with a five-second timeout before exiting the app.
-
-### Features and crates
-
-The crate uses Rust 2021 and declares Rust 1.85 as its minimum version. `tauri-app` is the default feature; it enables `tauri` and `tauri-plugin-opener`. The IPC module is also gated by this feature. `tauri-plugin-dialog` and `tauri-plugin-fs` are non-optional dependencies and are registered on the `Builder`.
-
-| Dependency | Main use |
+|Capability|Summary|
 |---|---|
-| `serde`, `serde_json` | DTOs, metadata, events, configuration, and error serialization. |
-| `thiserror` | Typed error definitions. |
-| `blake3` | Content hashing and detecting disk/memory drift. |
-| `dashmap` | Concurrent file and canvas maps in the store. |
-| `tokio` | Channels, tasks, timers, flushes, and asynchronous operations. |
-| `notify`, `notify-debouncer-full` | Debounced filesystem change notifications. |
-| `walkdir`, `ignore` | Recursive scanning and root `.gitignore` support. |
-| `tempfile` | Atomic writes in the destination directory. |
-| `git2` | Git implementation through libgit2. |
-| `docx-rs` | DOCX file generation. |
-| Tauri and plugins | Desktop shell, IPC, and native plugins. |
+|**In-memory source of truth**|Every `.md` file and canvas metadata file is loaded at open. Reads never touch the disk.|
+|**Safe persistence**|Edits are written behind the scenes: debounced, coalesced, ordered, atomic, and checked for external drift so nothing is ever silently overwritten.|
+|**External change handling**|A file watcher plus periodic reconciliation merge outside edits; real collisions become explicit _conflicts_ the author resolves.|
+|**Canvas model**|Validated, versioned (schema migration), deterministic JSON on disk, semantic diffs.|
+|**Git**|Init, status, commit, log, diff (with canvas-aware diffs), file history, blame, parallel checkout, restore with safety snapshot, clone, push, pull.|
+|**Export**|Markdown or DOCX, ordered by connections, spatial position or name; table of contents and chapter numbering.|
+|**Typed IPC**|34 Tauri commands and 8 event channels with stable, machine-readable error codes.|
 
-The current `Cargo.toml` has no `keyring` or `serde_evolve` dependency.
+Scale and quality: ~10.7k lines of Rust, `#![forbid(unsafe_code)]`, no `unwrap`/`expect`/`panic` in production code, 143 automated tests.
 
-## 4. Modules and Responsibilities
+---
 
-### 4.1 `error`
+## 2. Getting started
 
-Files: `modules/error/{mod.rs,types.rs,serialize.rs}`.
+### 2.1 Requirements
 
-Defines `MosaicError`, `MosaicResult<T>`, and `ConflictKind`. Variants cover I/O, invalid paths, invalid canvas metadata, Git, conflicts, non-project directories, required authentication, export, and internal errors. Helpers such as `io_from`, `git`, and `internal` convert infrastructure failures into the shared error type.
+- Rust ≥ 1.85 (edition 2021), tested with 1.89.
+- Tauri 2 prerequisites for your OS (on Linux: `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libsoup-3.0-dev`, `libssl-dev`, `pkg-config`).
+- The domain code does **not** need Tauri/WebKit: build with `--no-default-features` to compile and test it on a headless machine.
 
-`serialize.rs` implements a stable IPC representation with the shape `{ code, message, details }`. Codes include `IO`, `INVALID_PATH`, `INVALID_METADATA`, `GIT`, `CONFLICT`, `NOT_A_PROJECT`, `AUTH_REQUIRED`, `EXPORT`, and `INTERNAL`. The `message` comes from the textual representation of `MosaicError`; `details` contains relevant structured context such as a path, operation, or conflict kind.
-
-The module performs no I/O and does not depend on Tauri.
-
-### 4.2 `paths`
-
-Files: `modules/paths/{mod.rs,project_path.rs,dir_entry.rs}`.
-
-`ProjectPath` wraps a normalized relative path. `ProjectPath::new` rejects empty or absolute paths, `..` segments, root/prefix components, NUL bytes, and non-UTF-8 paths; `.` components are discarded. The type provides the filename, extension, parent folder, component-wise prefix comparison, and resolution relative to a root.
-
-`is_canvas_metadata()` identifies files with a `.json` extension. `to_canvas_folder()` only maps the `<folder>/<folder>.json` pattern to a canvas folder.
-
-`DirEntry` and `EntryKind` represent a tree entry (`File` or `Dir`), its relative path, size, and modification time.
-
-**Security limitation:** validation and containment in `resolve()` are lexical; the function does not canonicalize symlinks. The abstraction prevents textual traversal but does not validate against symlink escapes.
-
-### 4.3 `fs`
-
-Files: `modules/fs/{mod.rs,atomic.rs,read.rs,tree.rs,watch.rs}`.
-
-**`atomic.rs`** provides `write_atomic`, `hash_file`, `hash_bytes`, and internal rename, removal, directory-creation, and file-type checks. A write creates a `NamedTempFile` in the parent directory, writes and syncs the contents, persists the temporary file to the destination, and on Unix syncs the parent directory. It does not automatically create missing parent directories.
-
-**`read.rs`** implements size-limited reads and returns a `ReadResult` containing content, a classified encoding (`Utf8`, `LossyUtf8`, or `Binary`), a BLAKE3 hash, size, and modification time. Binary classification uses the proportion of non-printable bytes; it is not a general detector for all file formats or encodings. Project loading and reconciliation use a 16 MiB limit.
-
-**`tree.rs`** implements `scan_tree`. It traverses without following symlinks, sorts results by path, excludes `.git` and temporary files whose names start or end in `.tmp`, and can limit depth. With `respect_gitignore`, it applies the project's root `.gitignore`; it does not combine nested `.gitignore` files.
-
-**`watch.rs`** implements `WatcherHandle` and `FsEvent` (`Modified`, `Created`, `Removed`, `Renamed`, `Bulk`). It uses `notify-debouncer-full` with a 400 ms debounce on a dedicated thread. It ignores paths outside the root, `.git`, and atomic temporary files. More than one translated event in a batch, or a watcher error, is converted to `Bulk`. `stop()` and `Drop` signal and join the thread.
-
-### 4.4 `canvas`
-
-Files: `modules/canvas/{mod.rs,schema.rs,migrate.rs,validate.rs,diff.rs}`.
-
-Defines `CanvasMeta`, `PieceLayout`, `Connection`, `ViewState`, `CanvasDiff`, and `PieceMove`. The current version is `CURRENT_SCHEMA_VERSION = 1`. Layouts contain position, size, and collapsed state; connections contain an ID, endpoints, and label; view state contains pan and zoom.
-
-`CanvasMeta::from_json` delegates to migration, which treats a missing version as v0, fills defaults, and rejects future versions. The folder is supplied by the caller and replaces the folder field from JSON. `to_json` serializes using the current version.
-
-`validate` accepts a path-existence predicate and requires finite coordinates and dimensions, existing piece references, and connections whose endpoints exist and whose labels are not empty.
-
-`diff_canvases` compares added/removed pieces, `x/y` position changes, and added/removed connections. Changes to size, `collapsed`, view state, or connection ID are not represented in the semantic diff. Connections are compared by `(from, to, label)`.
-
-The module does not access the disk; the store and Git provide its input data.
-
-### 4.5 `store`
-
-Files: `modules/store/{mod.rs,state.rs,files.rs,conflict.rs,events.rs}`.
-
-`ProjectState` maintains:
-
-- Files (`DashMap<ProjectPath, FileEntry>`) with in-memory content, on-disk hash, current content hash, encoding, modification time, and dirty state.
-- Canvases (`DashMap<ProjectPath, CanvasMeta>`).
-- A flat tree protected by `RwLock`.
-- A persistence queue sender and an event broadcast sender.
-- Atomic counters for dirty, in-flight, and uncommitted changes.
-
-Reads (`read_file`, `list_dir`, `tree`, `get_canvas`) use memory. `write_file` updates the in-memory content/hash/state, updates the tree, emits `DirtyChanged`, and attempts to enqueue a write. `create_file` creates empty content through the same flow. `rename` and `delete` update the in-memory view and enqueue filesystem operations. `save_canvas` validates and serializes metadata, updates the canvas map, and writes the JSON through the file queue. `populate` initializes clean entries and attempts to load recognized canvas JSON.
-
-Queue submission uses `try_send`: if the queue cannot accept a command, the operation returns an error, although some in-memory mutations may already have happened.
-
-`on_persist_completed` updates the on-disk hash only if the written snapshot is still current, clears dirty state, and emits `FileSaved` and `DirtyChanged`. Persistence errors leave the in-memory snapshot dirty.
-
-`on_fs_event` processes simple events and routes directory/rename events to `reconcile`. `reconcile` rescans the tree, compares hashes, populates new or clean changed files, removes clean deleted entries, and emits conflicts for dirty files that diverged. Dirty files deleted externally produce `DeletedExternally`; dirty files modified externally produce `DirtyVsExternal`.
-
-`DirtySummary` exposes `pending_writes` and `in_flight`, but the `in_flight_counter` is not updated in the observed code paths; treat the in-flight field as non-informative in the current implementation. The Git orchestrator updates the uncommitted counter.
-
-### 4.6 `persist`
-
-Files: `modules/persist/{mod.rs,command.rs,worker.rs}`.
-
-`PersistCommand` represents `Write`, `Rename`, `Delete`, and a `Flush` variant with a one-shot acknowledgement. `PersistOptions::default()` enables drift checks before writes and allows two retries after failures.
-
-`PersistWorker::spawn` starts a Tokio task. The task batches available commands, coalesces writes to the same path within a batch by retaining the latest snapshot, and preserves ordering around rename/delete operations. Before overwriting an existing file, it can compare the on-disk hash with the expected baseline; it also accepts a hash the worker itself wrote previously. On external drift, it notifies the callback and returns a conflict on the next flush. Writes use `fs::write_atomic`; success and errors are reported through the `PersistCallback` trait.
-
-`PersistWorker::flush()` uses an internal control channel (`WorkerControl::Flush`), waits for the worker to drain preceding commands, and returns the first accumulated error. `shutdown()` performs a terminal flush and waits for the task. Although `PersistCommand::Flush` exists, the normal API flush flow uses the internal control channel.
-
-Coalescing covers commands drained in each batch, not the entire future queue. The worker does not know about the store, project, or Git.
-
-### 4.7 `git`
-
-Files: `modules/git/{mod.rs,backend.rs,git2_impl.rs,status_cache.rs,diff.rs}`.
-
-`GitBackend` defines a replaceable interface for opening/initializing a repository, status, commits, paginated logs, diffs, file history, blame, parallel checkout, restore, clone, push, and pull. The current implementation is `Git2Backend`, which stores a `git2::Repository` in `Mutex<Option<Repository>>`.
-
-Serializable types include `Author`, `CommitId`, `CommitInfo`, `GitStatus`, `DiffResult`, `FileDiff`, `BlameLine`, `LineRange`, `PushReport`, and `PullReport`. Status separates branch, modified, added, deleted, and untracked paths.
-
-**Notable behavior in `git2_impl.rs`:**
-
-- `open_or_init` tries to open a repository and initializes one at the root if opening fails.
-- `status` includes untracked files and classifies index/working-tree flags.
-- `commit` adds and updates `*` in the index, then commits the complete set of changes; it does not accept a file selection. If the resulting tree is identical to the parent, it returns the parent commit without creating a new one.
-- `log` walks HEAD by time and topology with a limit and offset; it returns an empty list when there is no HEAD.
-- `file_history` walks commits and includes commits whose trees contain the path.
-- `blame` retrieves line authorship from the content in HEAD.
-- `restore` performs a hard reset and forced checkout of the commit.
-- `push` sends the current branch and estimates the number of pushed commits using the local tracking reference.
-- `pull` fetches and analyzes the remote; a fast-forward updates the branch and checks out the result. For divergence, it attempts a merge, returns conflicting paths and cleans up merge state if the index has conflicts; otherwise it creates a merge commit.
-- `checkout_parallel` creates a branch/worktree for a commit. The current code calls `repo.worktree` twice in succession with the same name and destination; the second call may fail after the worktree has already been created.
-
-`GitAuth` supports `SshAgent`, `SshKey`, `Token`, and `None`; `CredentialsProvider` is an interface for resolving credentials. However, `ProjectHandle` constructs `Git2Backend::new()` without a provider, and remote IPC commands pass `GitAuth::None`. There is currently no keychain integration.
-
-`git/diff.rs` diffs trees between two commits and produces a textual patch per file. For `.json` paths matching `<folder>/<folder>.json`, it attempts to read metadata from both commits and attach a `CanvasDiff`; parse/read failures simply omit the semantic diff.
-
-`StatusCache` is a `Mutex<Option<GitStatus>>` with `get`, `invalidate`, and `refresh`. It has no timer or task of its own; the project decides when to update it. Local or external changes do not always invalidate the cache, as described in the limitations section.
-
-### 4.8 `project`
-
-Files: `modules/project/{mod.rs,lifecycle.rs,orchestrator.rs,recent.rs}`.
-
-`ProjectHandle` is the active-project facade. Through `ProjectInner` it owns the root, state, Git backend, status cache, event channel, persistence worker, watcher, shutdown signal, and background tasks.
-
-**Opening (`ProjectHandle::open`):** verifies that the root is a directory; scans the tree while respecting `.gitignore`; loads `.md` files and JSON files recognized as canvas metadata into memory, up to 16 MiB, skipping binary files; opens or initializes Git; then creates the worker, store-update callback, watcher, and background tasks.
-
-**Creating (`ProjectHandle::create`):** creates the root, requires it to be empty according to a scan that ignores no files, then initializes the state and Git repository as an empty project.
-
-**Background tasks:** the watcher forwards events to `ProjectState`; `Bulk` triggers reconciliation. Reconciliation also runs every 30 seconds. The status task runs every 10 seconds and only populates the cache when it is empty.
-
-**Composite operations:** `commit`, `restore`, `push`, and `pull` flush before Git operations. Commit resets the uncommitted counter; restore and pull reconcile memory with disk; pull adds conflicts found during reconciliation to the Git report. `status` uses the cache or refreshes it and updates the uncommitted counter.
-
-**Closing:** `ProjectInner::close` flushes, stops the watcher, signals shutdown, waits for background tasks, then shuts down the worker. The flush result is propagated; the shutdown result is also propagated if the initial flush did not fail.
-
-`RecentProjects` stores a list ordered by most recent open time in `recent-projects.json`, under `XDG_CONFIG_HOME/mosaicplus`, `$HOME/.config/mosaicplus`, or `./mosaicplus` as a fallback. The file is read with a 1 MiB limit and saved atomically.
-
-### 4.9 `export`
-
-Files: `modules/export/{mod.rs,order.rs,markdown.rs,docx.rs}`.
-
-`ExportOptions` defines the source, format, TOC/numbering flags, and absolute output path. `export()` resolves the order, reads documents from the store, renders Markdown or DOCX, writes the result with `write_atomic`, and returns an `ExportReport` with document count, byte count, and warnings.
-
-`resolve_order` accepts an explicit order or a folder. With an explicit order, missing paths produce `MissingDocument`. For a folder source, it uses canvas pieces and connections; it attempts a topological ordering only when the graph is connected and acyclic and every node is reachable from its roots. Otherwise, it uses lexical order. If there is no canvas or no valid pieces, it returns `EmptyCanvas`. Pieces referencing missing files are filtered before ordering and do not produce a warning in this path.
-
-`markdown.rs` concatenates Markdown source with separators, can generate a simple TOC based on the first `# ` heading (or filename), and can number level-one headings as chapters. It is not a full Markdown parser.
-
-`docx.rs` generates DOCX with `docx-rs`, applies Heading 1–3 styles, and can add a textual Contents list. The list is not a dynamic Word table of contents.
-
-The exporter reads from the store; it does not commit or modify project documents, but it does write the requested output file.
-
-### 4.10 `ipc`
-
-Files: `modules/ipc/{mod.rs,state.rs,dto.rs,events.rs,commands/}`. The module is compiled only with `tauri-app`.
-
-`AppState` holds one active project in `Mutex<Option<ProjectHandle>>`, the event sender, and recent projects. `require_project()` returns `NotAProject` when no project is open. `config_dir()` resolves the user's configuration directory.
-
-`dto.rs` defines the external API shape. `DirEntryDto` converts paths to strings and `SystemTime` to `modified_ms` since the Unix epoch. `ProjectInfo` contains the root, name, branch, tree, and dirty summary. `ExportOptionsDto` validates paths from the request and converts them into domain types.
-
-`commands/` registers **27 commands**:
-
-| Group | Commands |
-|---|---|
-| Project | `project_open`, `project_create`, `project_close`, `project_flush`, `project_dirty_summary` |
-| Files/tree | `file_read`, `file_write`, `file_create`, `file_rename`, `file_delete`, `file_list`, `project_tree` |
-| Canvas | `canvas_load`, `canvas_save` |
-| Git | `git_status`, `git_commit`, `git_log`, `git_diff`, `git_file_history`, `git_blame`, `git_checkout_parallel`, `git_restore`, `git_clone`, `git_push`, `git_pull` |
-| Export | `export_markdown`, `export_docx` |
-
-Handlers are thin adapters: they obtain `AppState`, require a project when needed, validate `ProjectPath`, and delegate. `project_open/create` close the previous project, initialize the new one, update recent projects, and register it in app state. Remote Git handlers use `GitAuth::None`. The `git_clone` handler also requires an active project before calling clone, even though cloning could semantically start without an open project.
-
-`events.rs` maps `DomainEvent` to these stable channels:
-
-| Domain event | Tauri channel |
-|---|---|
-| `FileSaved` | `file:saved` |
-| `ExternalChange` | `file:external-change` |
-| `Conflict` | `file:conflict` |
-| `DirtyChanged` | `project:dirty-changed` |
-| `UncommittedChanged` | `project:uncommitted-changed` |
-| `TreeChanged` | `project:tree-changed` |
-
-The task receives events from the broadcast channel and calls `app.emit(channel, &event)`. If `recv()` returns an error, including `Lagged`, the `while let Ok` loop exits; it does not recover or resubscribe automatically.
-
-## 5. End-to-End Flows
-
-### 5.1 File write
-
-1. The `file_write` command validates the path and calls `ProjectState::write_file`.
-2. The store updates content, hash, dirty state, and tree in memory, then emits `DirtyChanged`.
-3. The store attempts to enqueue `PersistCommand::Write` on the bounded channel with capacity 256.
-4. The worker batches received commands, keeps the latest write for a path within that batch, and checks for disk drift.
-5. `fs::write_atomic` writes the snapshot.
-6. The callback calls `on_persist_completed`, which confirms the hash, clears dirty state, and emits `FileSaved`/`DirtyChanged`.
-7. The IPC bridge publishes Tauri events to the frontend.
-
-### 5.2 External change
-
-1. The watcher emits an event after debouncing, or periodic reconciliation detects a difference.
-2. The project forwards the event to the store; renames, directories, multiple events, and watcher errors may trigger a full reconciliation.
-3. The store compares the on-disk hash with `on_disk_hash` and checks dirty state.
-4. A clean file is reloaded or removed and an external-change event is emitted; a divergent dirty file emits a conflict and its in-memory buffer is preserved.
-5. `events.rs` maps the domain event to a Tauri channel.
-
-### 5.3 Commit and synchronization
-
-Commit flushes persistence before invoking `git2` on the working tree. The backend includes all tracked and untracked changes covered by `add_all/update_all`; the command does not support selecting files. Push and pull also flush first. Pull updates the worktree through fast-forward or merge, and `ProjectHandle::pull` reconciles the store afterward.
-
-### 5.4 Shutdown
-
-The Tauri exit handler prevents immediate exit, removes the project from app state, and calls `ProjectHandle::close` in a task with a five-second timeout. `close` drains writes, stops the watcher and project tasks, and shuts down the worker. The application then exits.
-
-## 6. Contracts and Integration Rules
-
-- Paths sent by the frontend are relative strings and should pass through `ProjectPath::new` before being used as project paths.
-- File reads through IPC come from the in-memory store, not from a direct disk read on every request.
-- Export fields inside `opts` use the Rust DTO's snake_case names; Tauri command arguments may map JavaScript camelCase to Rust snake_case.
-- `DirEntryDto` times are milliseconds since the Unix epoch; Git timestamps are seconds.
-- Events use stable channel names and serialized payloads with a `type` discriminator in snake_case.
-- Commit/remote operations must account for Git reading from disk; flushing is part of consistency, not merely an optimization.
-- Domain modules should return `MosaicResult` and should not expose `git2`, `notify`, or `std::io` errors directly through the IPC API.
-
-## 7. Limitations and Differences from Older Notes
-
-These observations describe the current code, not future proposals:
-
-1. **Credentials:** `GitAuth` and `CredentialsProvider` exist, but the project constructs `Git2Backend::new()` without a provider; there is no keychain. Remote IPC passes `None`.
-2. **Status cache:** the cache is invalidated only in flows that explicitly call `invalidate` (commit, restore, push, pull). A completed write or external event does not necessarily invalidate an already populated status cache.
-3. **In-flight count:** `DirtySummary` has a field for it, but the corresponding counter is not incremented or decremented in the observed code.
-4. **Queue and memory:** commands use `try_send`; enqueueing can fail after an in-memory mutation. Persistence coalescing happens per drained batch, not across the entire queue lifetime.
-5. **Canvas:** the implemented migration is v0 to v1 through defaults; it does not use `serde_evolve`. Semantic diffs do not compare dimensions, collapsed state, or view state.
-6. **Paths:** lexical validation does not resolve symlinks; `.json` is classified as possible metadata by extension, but a recognized canvas must match `<folder>/<folder>.json`.
-7. **Clone and worktree:** `git_clone` requires an already open project; `checkout_parallel` attempts to create the same worktree twice.
-8. **Watcher/events:** the watcher reduces multiple events in a batch to `Bulk`; the IPC event task exits on a broadcast error, including lag, and does not recover.
-9. **Export:** folder-based export does not warn about missing document references after filtering them; disconnected/cyclic graphs fall back to lexical order. TOC and numbering are simple transformations, not full parsing.
-10. **Shutdown:** the five-second timeout is logged, but the exit handler does not explicitly inspect a normal error returned by `close()`.
-11. **Plugins:** `lib.rs` registers FS and Dialog. `tauri-plugin-opener` is optional in Cargo but is not registered on the builder in the current code.
-
-The older notes also state that errors are converted into product-language messages, Git status is refreshed in the background after all relevant events, and the watcher applies broader temporary/ignore filtering rules. Read those claims with the qualifications in this section.
-
-## 8. Rust File Layout
+### 2.2 Layout of the crate
 
 ```text
-src-tauri/src/
-  main.rs
-  lib.rs
-  modules/
-    mod.rs
-    error/{mod.rs,types.rs,serialize.rs}
-    paths/{mod.rs,project_path.rs,dir_entry.rs}
-    fs/{mod.rs,atomic.rs,read.rs,tree.rs,watch.rs}
-    canvas/{mod.rs,schema.rs,migrate.rs,validate.rs,diff.rs}
-    store/{mod.rs,state.rs,files.rs,conflict.rs,events.rs}
-    persist/{mod.rs,command.rs,worker.rs}
-    git/{mod.rs,backend.rs,git2_impl.rs,status_cache.rs,diff.rs}
-    project/{mod.rs,lifecycle.rs,orchestrator.rs,recent.rs}
-    export/{mod.rs,order.rs,markdown.rs,docx.rs}
-    ipc/{mod.rs,state.rs,dto.rs,events.rs,commands/}
+src-tauri/
+├── Cargo.toml              # features: default = ["tauri-app"]
+├── build.rs                # tauri_build (only with the tauri-app feature)
+├── tauri.conf.json         # reference config (strict CSP)
+├── capabilities/default.json
+├── src/
+│   ├── main.rs             # calls mosaicplus_lib::run()
+│   ├── lib.rs              # composition root: Tauri builder + graceful shutdown
+│   └── modules/
+│       ├── error/    paths/    fs/    canvas/    persist/
+│       ├── store/    git/      export/    project/    ipc/
+└── tests/
+    ├── architecture.rs     # dependency graph and "no surprises" rules
+    ├── contract.rs         # Rust ⇄ TypeScript bridge contract
+    ├── e2e.rs              # complete author journey
+    └── fixtures/           # types.ts and commands.ts the contract is checked against
 ```
 
-`ipc` is gated by the `tauri-app` feature; the other domain modules can be used without starting the Tauri shell.
+### 2.3 Build, run, test
+
+```bash
+# Full application (needs Tauri system libraries)
+cargo tauri dev            # or: cargo build
+
+# Domain code only (no WebKit needed)
+cargo test --no-default-features
+
+# Everything, including the IPC layer and the contract tests
+cargo test --lib --test architecture --test contract --test e2e
+
+# Quality gates
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+```
+
+### 2.4 Cargo features
+
+|Feature|Default|Effect|
+|---|---|---|
+|`tauri-app`|yes|Enables `tauri`, `tauri-plugin-dialog`, the `ipc` module, `run()` and the binary. Without it only the domain modules compile.|
+
+The crate keeps Tauri's `staticlib`/`cdylib`/`rlib` crate types (mobile template). A debug build of the static library is large; trim `crate-type` if you only target desktop.
+
+### 2.5 Main dependencies
+
+|Crate|Used for|
+|---|---|
+|`tauri`, `tauri-plugin-dialog`|Desktop shell, folder picker|
+|`tokio`, `tokio-util`|Async runtime, channels, cancellation|
+|`git2`|Git (libgit2)|
+|`notify`, `notify-debouncer-full`|File watching|
+|`ignore`|Directory scan honoring `.gitignore`|
+|`dashmap`, `parking_lot`|Concurrent maps, locks|
+|`blake3`|Content hashing|
+|`tempfile`|Atomic writes|
+|`trash`|Deleting to the OS trash|
+|`pulldown-cmark`, `docx-rs`|Markdown parsing, DOCX generation|
+|`serde`, `serde_json`, `thiserror`, `tracing`|Serialization, errors, logging|
+
+---
+
+## 3. Architecture
+
+### 3.1 Layers and allowed dependencies
+
+Modules form a strict, acyclic graph (enforced by `tests/architecture.rs`). Arrows mean "may import".
+
+```mermaid
+graph TD
+    ipc --> project
+    project --> store
+    project --> git
+    project --> export
+    project --> persist
+    export --> store
+    store --> persist
+    store --> canvas
+    store --> fs
+    persist --> fs
+    git --> canvas
+    canvas --> paths
+    fs --> paths
+    paths --> error
+    fs --> error
+    persist --> error
+    store --> error
+    git --> error
+    export --> error
+```
+
+|Module|May import|Responsibility|
+|---|---|---|
+|`error`|—|`MosaicError`, error codes, serialization|
+|`paths`|error|`ProjectPath` (validated relative path), `DirEntry`|
+|`fs`|error, paths|The only module that touches the disk|
+|`canvas`|error, paths|Pure canvas model: schema, migration, validation, diff|
+|`persist`|error, fs, paths|Write-behind worker|
+|`store`|error, paths, fs, canvas, persist|In-memory project state and its state machine|
+|`git`|error, paths, canvas|Git behind a trait|
+|`export`|error, paths, fs, canvas, store|Markdown/DOCX export|
+|`project`|all domain modules|Orchestration, background tasks, app state|
+|`ipc`|all|Tauri commands, DTOs, event bridge|
+
+Additional enforced rules:
+
+- `tauri` appears only in `ipc` (and `lib.rs`).
+- `std::fs` appears only in `fs`, with two documented exceptions: `git/git2_impl.rs` (the exclude file, empty-destination check, removing stale tracked files on restore) and `project/recent.rs` (reading its JSON).
+- No `.unwrap()`, `.expect(`, `panic!(`, `todo!(`, `unimplemented!(` or `unsafe` in production code.
+
+### 3.2 Runtime picture
+
+```text
+ React frontend ──invoke──▶ ipc::commands ──▶ App ──▶ Project ──▶ ProjectState (memory)
+        ▲                                                │   │          │
+        │ events                                         │   │          ├─▶ persist channel ─▶ PersistWorker ─▶ fs (atomic writes)
+        └──────── ipc::events (bridge) ◀── broadcast ◀───┘   │          │
+                                                             │          └◀─ callbacks (saved / error)
+                                  fs watcher ─▶ fs_loop ─────┘
+                                  reconcile / resync / status loops
+                                  Git2Backend (blocking, via spawn_blocking)
+```
+
+- **`App`** holds at most one open **`Project`**.
+- **`Project`** owns the `ProjectState`, the persistence worker, the watcher, the git backend and four background tasks.
+- **`ProjectState`** is the single in-memory source of truth. Commands mutate it synchronously and enqueue persistence; they never wait for the disk.
+
+---
+
+## 4. Design principles and invariants
+
+1. **Memory is the source of truth while the project is open.** Reads (`file_read`, `file_list`, `project_tree`, `canvas_load`) never touch the disk.
+2. **No lost writes.** Every accepted edit is eventually written, or reported through `SaveFailed`/`Conflict`. `commit`, `restore`, `pull`, `checkout_parallel`, project switch and shutdown flush first.
+3. **No silent overwrites.** Before replacing a file the worker compares the disk hash with the last hash it knows. A mismatch becomes a conflict; the external version stays on disk until the author decides.
+4. **Atomic writes.** Temp file in the destination folder → `fsync` → permissions copied → rename → parent `fsync` (Unix). Readers never see a half-written file.
+5. **Deletes are recoverable.** Deleting sends the path to the OS trash; there is no permanent-delete fallback. If the trash fails, the file stays and an `operation_failed` error is reported.
+6. **Order is preserved.** Writes, renames, deletes and directory creations for a project are applied in the order issued; structural operations act as barriers for pending writes.
+7. **Deterministic files.** Canvas JSON is serialized with sorted keys, pretty-printed, LF line endings and a trailing newline, so Git diffs are minimal and stable.
+8. **Never touch what the author did not ask for.** The backend never edits canvas metadata on its own, never creates or modifies `.gitignore`, and never moves HEAD during `restore`.
+9. **Containment.** Paths are validated lexically (`ProjectPath`) and the worker additionally resolves symlinks before writing, so nothing can escape the project root.
+10. **Closed error set with stable codes.** The frontend branches on `code`, never on message text.
+11. **No panics in production code.** Failures are values.
+
+---
+
+## 5. Module reference
+
+### 5.1 `error`
+
+`MosaicError` is the only error type crossing module boundaries (`MosaicResult<T>` alias). It is `Clone`, `Send + Sync + 'static`.
+
+|Variant|Code|`details` payload|
+|---|---|---|
+|`Io { path, message, kind }`|`IO`|`{ path, kind }` (`kind` = `std::io::ErrorKind` name)|
+|`InvalidPath { reason }`|`INVALID_PATH`|`null`|
+|`InvalidMetadata { folder, reason }`|`INVALID_METADATA`|`{ folder }`|
+|`NotFound { path }`|`NOT_FOUND`|`{ path }`|
+|`AlreadyExists { path }`|`ALREADY_EXISTS`|`{ path }`|
+|`Unsupported { reason }`|`UNSUPPORTED`|`null`|
+|`Git { operation, message }`|`GIT`|`{ operation }`|
+|`Conflict { path, kind }`|`CONFLICT`|`{ path, kind }`|
+|`NotAProject { path }`|`NOT_A_PROJECT`|`{ path }`|
+|`NoProjectOpen`|`NO_PROJECT_OPEN`|`null`|
+|`AuthRequired { remote }`|`AUTH_REQUIRED`|`{ remote }`|
+|`Export { reason }`|`EXPORT`|`null`|
+|`Internal { message }`|`INTERNAL`|`null`|
+
+Serialized form (what the frontend receives as the rejected value of `invoke`):
+
+```json
+{ "code": "CONFLICT", "message": "conflict at \"a.md\": DirtyVsExternal",
+  "details": { "path": "a.md", "kind": "DirtyVsExternal" } }
+```
+
+- Paths inside `details` always use `/` as separator.
+- `ConflictKind` is `"DirtyVsExternal"` (buffer has unsaved edits and the file changed on disk) or `"DeletedExternally"` (buffer has unsaved edits and the file was deleted).
+- Helpers: `code()`, `io_from(path, err)`, `git(op, msg)`, `internal(msg)`, `not_found(path)`.
+- On the frontend `normalizeBackendError` turns this payload into `MosaicBackendError` (`code`, `details`).
+
+### 5.2 `paths`
+
+**`ProjectPath`** is a normalized, validated path relative to the project root. Its internal form is always `/`-joined, so behavior is identical on Windows, macOS and Linux. It serializes as a plain string and works as a JSON map key.
+
+Construction (`ProjectPath::new`) normalizes `\` to `/`, drops empty and `.` components, and **rejects**:
+
+|Rule|Examples|
+|---|---|
+|Empty path|`""`, `"."`|
+|Absolute paths / drive letters|`/etc/x`, `C:\x`|
+|`..` anywhere|`a/../b`|
+|`.git` component (case-insensitive)|`a/.GIT/config`|
+|Windows reserved names (stem before the first dot)|`CON`, `nul.txt`, `COM1`|
+|Characters `< > : " \| ? *` and control characters|`a:b`, `a\nb`|
+|Component ending in `.` or space|`dir./x`, `x`|
+|Component > 255 bytes, total > 1024 bytes|—|
+|Non-UTF-8|—|
+
+The project root is a separate value (`ProjectPath::root()`, the empty path) that is only reachable through `file_list("")`/`file_list(".")`; every other command rejects it.
+
+Useful operations: `resolve(root)` (absolute path), `join`, `strip_prefix`, `parent_folder`, `file_name`, `extension`, `starts_with` (component-wise: `ab/c` does **not** start with `a`), `is_canvas_metadata`, `to_canvas_folder`, `canvas_metadata_for(folder)`.
+
+**Canvas metadata rule:** a file is canvas metadata only if its path is `<folder>/<folder>.json` with the extension exactly `json` (e.g. `characters/characters.json`). Other `.json` files are ordinary files.
+
+**`DirEntry`** `{ path, kind: File | Dir, size, modified }`; on the wire `DirEntryDto` `{ path, kind: "File" | "Dir", size, modified_ms }`.
+
+### 5.3 `fs`
+
+Blocking API and the only module that talks to the disk. Async callers use `spawn_blocking`.
+
+|Function|Behavior|
+|---|---|
+|`write_atomic(path, bytes)`|Creates missing parents; temp file named `.mosaic-tmp-*` in the destination folder; write, flush, `fsync`; copies the existing file's permissions; renames over the target; `fsync`s the parent (Unix).|
+|`hash_bytes`, `hash_file`|BLAKE3. `hash_file` streams with a 64 KiB buffer. `Blake3Hash` is displayed/serialized as 64 lowercase hex chars.|
+|`read_with_limit(path, max)`|Reads and classifies: `Utf8`, `LossyUtf8` (invalid UTF-8, decoded lossily), `Binary` (NUL in the first 8 KiB or > 5 % control bytes; `content` empty). The hash is always over the **raw bytes**; BOM and CRLF are preserved. Over the limit → `UNSUPPORTED`.|
+|`scan_tree(root, opts)`|Recursive listing, root excluded, sorted by path. Skips `.git/`, temp files and names that are not valid `ProjectPath`s; **never follows symlinks** (they are not listed). With `respect_gitignore` it honors `.gitignore` even without a repository. Empty folders are included.|
+|`rename_path(from, to)`|Refuses to overwrite (`ALREADY_EXISTS`); creates the parent of `to`.|
+|`remove_path(path)`|Sends to the OS trash; missing path is success; never permanent deletion.|
+|`ensure_within_root(root, target)`|Canonicalizes the root and the deepest existing ancestor of `target`; fails with `INVALID_PATH` if it escapes (symlink defense).|
+|`probe`, `file_meta`, `canonicalize`, `dir_is_empty`, `create_dir`|Small typed wrappers used by the other modules.|
+|`WatcherHandle::start(root, tx)`|Debounced recursive watcher (400 ms). See below.|
+
+**Watcher.** Emits `FsEvent` with absolute paths: `Modified`, `Created`, `Removed`, `Renamed { from, to }`, `Bulk`. Events for `.git`, `.mosaic-tmp-*` files and paths outside the root are dropped. More than 64 events in one batch, a watcher error, or a full channel collapse into a single `Bulk` ("please reconcile"). Dropping the handle stops the watcher. The callback runs on a foreign thread and uses `try_send`, so it can never block.
+
+### 5.4 `canvas`
+
+Pure model — no I/O.
+
+```rust
+CanvasMeta { folder, schema_version, pieces: BTreeMap<ProjectPath, PieceLayout>,
+             connections: Vec<Connection>, view_state: ViewState }
+PieceLayout { x, y, w, h, collapsed }
+Connection  { id, from, to, label }
+ViewState   { pan_x, pan_y, zoom }
+```
+
+All paths in memory and on the wire are **root-relative**; on disk they are **relative to the canvas folder** (so renaming the folder never invalidates the file).
+
+**Validation** (`CanvasMeta::validate`, also run on load and before every save):
+
+- all numbers finite; piece `w`, `h` > 0; `zoom` > 0;
+- connection ids unique and < 2^53 (JavaScript-safe);
+- every connection endpoint is a key of `pieces`;
+- labels ≤ 500 characters (empty labels are allowed).
+
+Failure → `INVALID_METADATA { folder }`.
+
+**Serialization.** `to_json` produces sorted keys at every level, pretty printing, LF endings, a trailing newline; connections are ordered by `id`. Deterministic: the same canvas always yields the same bytes. `from_json(bytes, folder)` migrates old versions, then validates. Piece paths outside the canvas folder make `to_json` fail.
+
+**Migration.** `schemaVersion` absent → v0 → migrated to v1 (connections without `id` get `1..n`, missing `label` becomes `""`, missing `viewState` becomes `{panX:0,panY:0,zoom:1}`). A version newer than supported is rejected with `INVALID_METADATA`. Add a new version by adding one `vN_to_vN+1` function and one `match` arm (see [§12](#12-extending-the-backend)).
+
+**Dangling pieces** (`dangling(exists)`): pieces whose file no longer exists. Loading tolerates them; **saving** rejects them (see `canvas_save`).
+
+**Semantic diff** (`diff_canvases(a, b)` → `CanvasDiff`): `added_pieces`, `removed_pieces`, `moved` (`{ path, from: [x, y], to: [x, y] }`), `connections_added`, `connections_removed`. Connections are compared by `(from, to, label)` — changing only the id is not a difference. Size, collapsed state and viewport are ignored.
+
+### 5.5 `persist`
+
+The write-behind worker: one Tokio task per open project that owns the receiving end of the persistence channel.
+
+**Commands** (`PersistCommand`)
+
+|Command|Semantics|
+|---|---|
+|`Write { path, snapshot, content_hash, expected_disk_hash }`|Coalesced per path: a newer write replaces the payload but keeps the **oldest** `expected_disk_hash`. Flushed after a quiet period (`debounce`) or `max_wait`, whichever comes first.|
+|`CreateDir { path }`|Barrier: pending writes are flushed first.|
+|`Rename { from, to }`|Barrier. Refuses to overwrite. Re-keys the worker's own "last written" hashes.|
+|`Delete { path }`|Drops pending writes under that path **before** the barrier, then moves to trash.|
+|`Flush { ack }`|Drains everything queued before it, then answers with the first error since the previous flush (or `Ok`).|
+
+**Executing a write** (in order):
+
+1. `ensure_within_root` (symlink defense).
+2. If `verify_on_write` and the file exists, hash the disk. The expected hash is the worker's own last write for that path, else the command's `expected_disk_hash`.
+    - disk hash == content being written → nothing to do, reported as saved;
+    - disk hash == expected → proceed;
+    - otherwise → **drift**: the file is left untouched, `DriftDetected` is reported, `flush` returns `CONFLICT`. A file that exists when `None` was expected is also drift.
+3. `write_atomic`, retried up to `max_retries` times with a 50 ms backoff → `WriteFailed` on exhaustion.
+4. On success the hash is remembered (so consecutive writes never produce a false drift) and `PersistCallback::on_saved(path, hash)` fires.
+
+**Errors** (`PersistErrorKind`, serialized `snake_case`): `write_failed`, `drift_detected`, `operation_failed` (rename/delete/create-dir), `cancelled` (worker dropped with writes pending).
+
+**Lifecycle.** `PersistWorker::flush()` is async; `shutdown()` performs a final flush and waits for the task. Dropping the worker without `shutdown` aborts without writing and reports `cancelled` for every pending path. If every command sender is dropped the worker flushes what it has and keeps serving control requests.
+
+**Options** (`PersistOptions`): `verify_on_write = true`, `max_retries = 2`, `debounce = 500 ms`, `max_wait = 3 s`.
+
+Disk access goes through an internal `FileIo` trait, so tests inject failures without touching the real disk.
+
+### 5.6 `store`
+
+`ProjectState` is the in-memory source of truth for one open project. Its methods are synchronous and never wait on the disk (the three that do disk I/O — `on_fs_event`, `reconcile`, `resolve_conflict` — are called through `spawn_blocking`).
+
+#### What it holds
+
+|Data|Type|Notes|
+|---|---|---|
+|Files|`DashMap<ProjectPath, FileEntry>`|Loaded `*.md` and canvas metadata files|
+|Canvases|`DashMap<folder, CanvasMeta>`|Parsed cache, kept in sync with the metadata file|
+|Tree|`RwLock<BTreeMap<ProjectPath, DirEntry>>`|**Every** file and folder, loaded or not|
+|Queues|persistence `mpsc::Sender`, `broadcast::Sender<DomainEvent>`, ordered `deferred` queue||
+|Counters|`dirty`, `in_flight`, `uncommitted` (atomics)||
+
+What is loaded: `*.md` files and canvas metadata (`<folder>/<folder>.json`), up to **5 MiB** (`MAX_LOAD_BYTES`). Larger files, binary files and non-UTF-8 files are listed in the tree and loaded **read-only** (empty content for binary/too large, lossy content for invalid UTF-8). Other files (images, `.txt`, …) appear only in the tree.
+
+Each `FileEntry` stores: content (`Arc<String>`), content hash, `on_disk_hash` (`None` = never saved), size, mtime, `state`, `in_flight`, `needs_enqueue`, `retry_at`, and a mode (`Editable` / `ReadOnly(reason)`).
+
+#### State machine
+
+```mermaid
+stateDiagram-v2
+    [*] --> Clean: populate / loaded from disk
+    Clean --> Dirty: write_file / create_file
+    Dirty --> Dirty: write_file (coalesced)
+    Dirty --> Clean: write completed with latest hash\nor disk equals memory
+    Dirty --> Conflicted: disk changed or deleted\n(fs event, reconcile, drift on write)
+    Conflicted --> Dirty: resolve KeepMine
+    Conflicted --> Clean: resolve TakeTheirs\nor disk equals memory
+    Clean --> Clean: external change → reload
+    Clean --> [*]: external delete → entry dropped
+```
+
+- A **Conflicted** entry still accepts edits in memory but nothing is enqueued until the author resolves it.
+- `DirtySummary.pending_writes` counts entries whose state is not `Clean` (Dirty **and** Conflicted). `in_flight` counts entries with a write currently queued in the worker.
+- Counters are updated by one function (`account(before, after)`) on every state transition, so they cannot drift. `DirtyChanged` is emitted only when the dirty count actually changes.
+
+#### Decision table (`decide`)
+
+Pure function over `(state, memory_hash, old_disk_hash, new_disk)`; used by watcher events and by `reconcile`.
+
+|New disk state|Condition|Decision|
+|---|---|---|
+|Hash == `old_disk_hash`|—|`NoOp` (our own write, or a touch)|
+|Hash == memory hash|any state|`AdoptClean` (record the hash, mark Clean)|
+|Other hash|Clean|`Reload` (replace content, emit `external_change: Modified`)|
+|Other hash|Dirty|`ConflictModified` (keep memory, emit `conflict: DirtyVsExternal`)|
+|Other hash|Conflicted|`NoOp` (already reported once)|
+|Missing|never saved (`old_disk_hash == None`)|`NoOp` (the write simply has not happened yet)|
+|Missing|Clean|`Remove` (drop entry, `external_change: Removed`, `tree_changed`)|
+|Missing|Dirty|`ConflictDeleted` (`conflict: DeletedExternally`)|
+|Missing|Conflicted|`NoOp`|
+
+Entries with `in_flight == true` are ignored by external-change handling (the worker's drift check covers them).
+
+#### Public API
+
+**Reads (memory only):** `read_file`, `file_snapshot` (content plus `dirty`, `conflicted`, `read_only`, `on_disk_hash`), `list_dir`, `tree`, `get_canvas`, `load_canvas`, `contains`, `conflicted_paths`, `dirty_summary`.
+
+**Mutations**
+
+|Method|Behavior and errors|
+|---|---|
+|`write_file(path, content)`|Replaces content, marks Dirty, enqueues a write. Identical content is a no-op. `NOT_FOUND` if unknown; `UNSUPPORTED` if read-only or in the tree but not loaded. Writing the canvas metadata file refreshes the canvas cache.|
+|`create_file(path)`|Entry starts Dirty with `on_disk_hash = None`; an empty file is queued. `ALREADY_EXISTS`; `NOT_FOUND` if the parent folder is missing.|
+|`create_dir(path)`|Adds the folder to the tree and queues `CreateDir`. Same errors.|
+|`delete(path)`|Removes files, canvases and tree nodes of the whole subtree from memory immediately, fixes counters, queues `Delete` (trash). `NOT_FOUND` if unknown.|
+|`rename(from, to)`|Moves files, tree nodes and cached canvases (rewriting root-relative piece paths). Renaming a **canvas folder** to a different name also renames its metadata file (`<old>.json` → `<new>.json`) and fails with `ALREADY_EXISTS` if that name is taken inside the folder. Dirty entries are re-queued under their new names. Errors: `NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_PATH` (moving a folder into itself, root). Renaming a _piece_ does **not** edit the canvas that references it.|
+|`save_canvas(folder, meta)`|Forces `meta.folder`, validates, rejects dangling pieces (`INVALID_METADATA` listing the missing paths), serializes deterministically, updates the cache and writes the metadata file (created if missing). Unchanged JSON queues nothing. `NOT_FOUND` if the folder is not a known directory. **Never touches Git.**|
+|`create_canvas(folder)`|Creates the folder if needed and an empty canvas. `ALREADY_EXISTS` if the metadata file exists.|
+|`resolve_conflict(path, KeepMine \| TakeTheirs)`|`KeepMine`: re-reads the disk hash, goes back to Dirty and queues the write. `TakeTheirs`: reloads from disk (or drops the entry if the file is gone). Resolving a non-conflicted file is a no-op.|
+
+**Synchronization:** `on_fs_event(FsEvent)`, `reconcile()`, `invalidate_disk_stamps()`.
+
+- `on_fs_event` handles single-file events through `decide`. Directory events, renames and unknown directories are routed to a full `reconcile`. Paths in `.git`, temp files and paths outside the root are ignored. New files are loaded if loadable and announced with `external_change: Created` + `tree_changed`.
+- `reconcile()` scans the disk and applies `decide` to every loaded file, hashing only those whose size or mtime differ from what was recorded; adds files that appeared; rebuilds the tree from the scan **keeping** files and folders that exist only in memory and have not been written yet. Returns `ReconcileReport { scanned, drift_resolved, conflicts }` where `conflicts` is the number of files currently in conflict.
+- `invalidate_disk_stamps()` forgets recorded mtimes so the next `reconcile` re-hashes everything (used after bulk disk changes such as restore and pull).
+
+**Persistence callbacks:** `on_persist_completed(path, hash)`, `on_persist_error(error)`, `resync_persist_queue()`.
+
+|Persist outcome|Effect on the entry|
+|---|---|
+|Completed with the latest hash|Clean, `in_flight` cleared, `file_saved` + `dirty_changed`|
+|Completed with an older hash (newer edits exist)|Stays Dirty, `on_disk_hash` updated, `file_saved` still emitted|
+|`drift_detected`|Dirty → Conflicted, `save_failed` + `conflict: DirtyVsExternal`|
+|`write_failed`|`in_flight` cleared, retried by `resync_persist_queue` after 5 s|
+|`cancelled`|`in_flight` cleared, re-queued by the next resync|
+|`operation_failed`|`save_failed` event only|
+
+**Back-pressure.** Enqueueing uses `try_send` and never blocks. If the channel is full:
+
+- a write marks the entry `needs_enqueue`;
+- a rename/delete/create-dir goes to an **ordered `deferred` queue**; while it is non-empty, later writes are also held back (`needs_enqueue`) so they cannot overtake a pending rename.
+
+A one-second background loop calls `resync_persist_queue()`, which first drains `deferred` in order and then re-sends entries that need it.
+
+#### Events (`DomainEvent`)
+
+|Variant|Wire `type`|Fields|
+|---|---|---|
+|`FileSaved`|`file_saved`|`path`|
+|`SaveFailed`|`save_failed`|`path` (nullable), `kind`, `message`|
+|`ExternalChange`|`external_change`|`path`, `kind: "Modified" \| "Created" \| "Removed"`|
+|`Conflict`|`conflict`|`path`, `kind: "DirtyVsExternal" \| "DeletedExternally"`|
+|`DirtyChanged`|`dirty_changed`|`count`|
+|`UncommittedChanged`|`uncommitted_changed`|`count`|
+|`TreeChanged`|`tree_changed`|—|
+
+Events are collected while holding map guards and emitted **after** the guards are dropped.
+
+### 5.7 `git`
+
+Git sits behind the `GitBackend` trait (blocking). The default implementation, `Git2Backend`, stores only the repository root and opens the repository per operation (`git2::Repository` is not `Sync`). Git operates on the working tree **on disk** and never sees the store — that is why the project layer flushes before calling it.
+
+#### `GitBackend`
+
+|Method|Behavior|
+|---|---|
+|`open_or_init(root)`|Opens the repository at `root` (never searches parent folders) or initializes it with branch `main`. Ensures `.git/info/exclude` contains `.mosaic-tmp-*` (once). Does **not** create `.gitignore`.|
+|`status()`|`GitStatus { branch, modified, added, deleted, untracked }`; each path appears in exactly one list (priority: deleted > added > untracked > modified); `total()` feeds the "not yet versioned" counter. Works on an unborn branch.|
+|`commit(message, author)`|Rejects an empty message. Stages everything (respecting `.gitignore`, including deletions). Idempotent: if the resulting tree equals the parent's, returns the existing commit instead of creating an empty one. Errors with "nothing to commit" on an empty first commit.|
+|`log(limit, offset)`|Newest first (time-sorted). Empty on an unborn branch. `CommitInfo { id, short_id (7 chars), message, author, timestamp (seconds) }`.|
+|`diff(from, to)`|Tree-to-tree with rename detection. Binary files report `"Binary files differ"`. For canvas metadata files, `FileDiff.canvas` carries the **semantic** diff; if either side fails to parse it is `None` and the textual diff is still returned — diffing never fails because of a broken canvas.|
+|`file_history(path)`|Commits where the file's content id differs from the first parent's (including the commit that created it). Does not follow renames.|
+|`blame(path, range?)`|Line authorship at HEAD; 1-based inclusive range, clamped to the file. `NOT_FOUND` if the file is not in HEAD.|
+|`checkout_parallel(commit, dest)`|Exports the commit's tree into `dest` without touching the main repository's HEAD, index or working tree and without creating a worktree. `dest` must be missing or empty (`ALREADY_EXISTS`). The exported folder has no `.git`.|
+|`restore(commit)`|See below.|
+|`clone_repo(url, dest, auth)`|Clones and ensures the exclude rule. Works without an open project.|
+|`push(remote, auth)`|Pushes the current branch. Reports `PushReport { updated, commits_pushed }` (commits ahead of the remote-tracking ref). Server-side rejections are detected and returned as `GIT` errors.|
+|`pull(remote, auth)`|See below.|
+
+**`restore(commit)`**
+
+1. Takes a **safety snapshot**: stages the whole working tree (tracked and untracked) into a temporary tree, creates a commit object **without moving any ref**, and stores it as `refs/mosaic/pre-restore/<unix-ts>` (a numeric suffix avoids overwriting earlier snapshots). The on-disk index is not modified.
+2. Forces the working tree and index to the target commit's tree. Tracked files that do not exist in the target are removed; untracked files are left alone.
+3. **HEAD and the branch do not move** and no commit is created; the author reviews and commits (or not).
+
+To recover from a restore: `git checkout refs/mosaic/pre-restore/<ts> -- .` (or inspect the snapshot).
+
+**`pull(remote, auth)`**
+
+1. Refuses with a `GIT` error if the working tree has any change (`status().total() > 0`).
+2. Fetches `+refs/heads/<branch>:refs/remotes/<remote>/<branch>`. A remote without that branch → "not updated".
+3. Up to date → `updated: false`. Fast-forward (and unborn local branch) → moves the branch and checks out.
+4. Diverged → merge. **If the merge has conflicts it is aborted**: the repository is returned to a clean state (no merge-in-progress, working tree reset to HEAD) and the conflicting paths are returned in `PullReport.conflicts`. Otherwise a merge commit is created (`Merge branch '<b>' of <remote>`).
+5. The project layer then reconciles memory with the new disk state and merges any in-memory conflicts into the report.
+
+#### Authentication
+
+```rust
+enum GitAuth { SshAgent, SshKey { key_path }, Token { token }, None }
+trait CredentialsProvider { fn load(&self, remote: &str) -> MosaicResult<GitAuth>; }
+```
+
+- If the caller passes `GitAuth::None` and the backend was built with `Git2Backend::with_credentials(provider)`, the provider is called **once per remote operation** (an explicit auth never calls it).
+- The credentials callback gives up after 2 attempts, so a wrong password cannot loop forever.
+- Authentication-looking failures (`ErrorCode::Auth`, 401/403, "authentication"…) map to `AUTH_REQUIRED { remote }`.
+- `GitAuth`'s `Debug` output redacts tokens. It is not `Serialize`.
+- `new_app_state` currently builds `Git2Backend::new()` without a provider — see [§14](#14-limitations-and-known-gaps).
+
+#### `StatusCache`
+
+`Mutex<Option<GitStatus>>` with `get`, `invalidate`, `refresh(&dyn GitBackend)`. It has no timer of its own; `project` decides when to refresh.
+
+### 5.8 `export`
+
+`export(state, options)` renders the selected pieces **from memory** (unsaved edits are included) and writes the output file atomically.
+
+```rust
+ExportOptions { source, format: Markdown | Docx, ordering, include_toc, number_chapters, output }
+ExportSource  = Folder(canvas folder) | ExplicitOrder(Vec<ProjectPath>)
+ExportOrdering = Connections (default) | Spatial | Alphabetical
+```
+
+**Validation.** `output` must be an absolute path with no `.git` component. If no document remains after resolving the source, the export fails with `EXPORT` ("there are no documents to export").
+
+**Choosing and ordering documents** (`resolve_order`)
+
+- `ExplicitOrder`: exactly the given order; missing ones are skipped with `MissingDocument`.
+- `Folder`: loads the canvas (`NOT_FOUND` / `INVALID_METADATA` propagate). Pieces that are not `.md` → `SkippedNonMarkdown`; `.md` pieces that are not loaded → `MissingDocument`; nothing left → `EmptyCanvas`. Ordering:
+    - `Alphabetical`: by path.
+    - `Spatial`: reading order by `(y, x, path)`.
+    - `Connections`: topological order where an arrow means "next" (Kahn's algorithm). Ties and disconnected components are ordered by `(y, x, path)`, so the result is deterministic. Cycles are cut at the smallest remaining piece and reported as `CycleBroken`. Self-loops and duplicate edges are ignored.
+
+**Warnings** (`ExportWarning`, wire `{ "kind": "...", "path": "..." }`): `missing_document`, `empty_canvas`, `skipped_non_markdown`, `cycle_broken`.
+
+**Report:** `ExportReport { documents, total_bytes, warnings }` (`total_bytes` = size of the output file).
+
+#### Markdown output
+
+- Line endings normalized to LF; documents joined with `\n\n---\n\n`; output ends with one newline.
+- `number_chapters`: every top-level `# Title` heading becomes `# Chapter N: Title`, the counter continuing across documents. Fenced code blocks (``` and ~~~) are respected — `#` lines inside them are never touched. Only level-1 headings are numbered.
+- `include_toc`: a `## Table of Contents` list at the top. Each entry is the document's first heading (after numbering) linking to a **GitHub-style anchor** (lower-case, punctuation removed, spaces → `-`, duplicates `-1`, `-2`…, computed over _every_ heading of the output). A document without any heading is listed by its file name, without a link.
+
+#### DOCX output
+
+Built from a real Markdown parse (`pulldown-cmark`), not text substitution:
+
+|Markdown|Word|
+|---|---|
+|`#`…`######`|Styles `Heading1`…`Heading6` (no literal `#`)|
+|`*em*`, `**strong**`, `~~strike~~`|italic, bold, strikethrough runs|
+|`` `code` `` and fenced code|monospace (Courier New); code block lines kept verbatim|
+|Bullet / numbered lists|real Word numbering (up to 6 levels; each ordered list restarts at 1)|
+|`> quote`|`Quote` style with indentation|
+|`---`|centered `———` paragraph|
+|Task list items|☐ / ☑ prefix|
+|Raw HTML|dropped|
+
+Each document starts on a new page. With `include_toc` a **Contents** page lists the document titles (a plain list; no page numbers).
+
+### 5.9 `project`
+
+#### `Project`
+
+An open project. `Project::open(root, git, config)`:
+
+1. Canonicalizes `root` (`NOT_A_PROJECT` if missing or not a directory).
+2. `git.open_or_init(root)`.
+3. Scans the tree (`.gitignore` respected), loads every loadable file, fills the store, sets the tree.
+4. Computes the initial git status and the "uncommitted" counter.
+5. Starts the persistence worker, the watcher and four background tasks.
+
+|Method|Behavior|
+|---|---|
+|`state()`, `root()`, `subscribe()`|Access to the store, the root, and a `broadcast::Receiver<DomainEvent>`|
+|`info()`|`ProjectInfo { path, name, branch, tree, dirty }`|
+|`flush()`|Writes everything pending; returns the first error since the last flush|
+|`close()`|Cancels tasks, stops the watcher, **final flush**, stops the worker. Closes even if the flush reports an error (which is returned). Idempotent.|
+|`reconcile()`|Forces a full comparison with the disk|
+|`status()`|Recomputes git status and updates the uncommitted counter|
+|`commit(message, author)`|**Flushes first** (fails with the flush error, e.g. an unresolved conflict), commits, refreshes status|
+|`log`, `diff`, `file_history`, `blame`|Git read operations (blocking work off the async runtime)|
+|`checkout_parallel(commit)`|Flushes, exports into the sibling folder `"<project name> (version <short id>)"` and returns its path; an existing folder is returned as is. The folder is never inside the project, so the watcher and scans never see it.|
+|`restore(commit)`|Flushes, runs git restore, re-syncs memory (`invalidate_disk_stamps` + `reconcile`, which emits per-file `external_change` events), refreshes status|
+|`push(remote)`|Pushes, schedules a status refresh|
+|`pull(remote)`|Flushes, pulls; if updated re-syncs memory; merges in-memory conflicts into `PullReport.conflicts`|
+|`export(options, format)`|Runs the export from memory|
+
+#### Background tasks
+
+|Task|Behavior|
+|---|---|
+|`fs_loop`|Receives watcher events; `Bulk` → `reconcile`, others → `on_fs_event` (in `spawn_blocking`); requests a status refresh|
+|`reconcile_loop`|Every 30 s, a full `reconcile` — skipped while any write is in flight|
+|`resync_loop`|Every 1 s, `resync_persist_queue()`|
+|`status_loop`|Waits for a "something changed" signal (persist completion, fs event, push/pull), then 2 s of quiet, then refreshes git status and updates `UncommittedChanged`. A 10 s safety tick refreshes only when the cache was invalidated.|
+
+#### `App`
+
+Application-wide state: at most one open project, a git-backend factory, the recent-projects store, a `ProjectConfig`.
+
+|Method|Behavior|
+|---|---|
+|`current()`|The open project or `NO_PROJECT_OPEN`|
+|`open(path)`|If another project is open it is flushed first; **if that flush fails the old project stays open** and the error is returned. Then it is closed, the new one opened, and added to the recents.|
+|`create(path)`|The folder must not exist or be empty (`ALREADY_EXISTS` otherwise); creates it and opens it (git init on open).|
+|`close(force)`|Without `force`, a failing flush keeps the project open and returns the error. With `force` it closes regardless (used at app exit). Closing twice is fine.|
+|`recent()`, `new_git()`|Recents store; a fresh git backend (used by `git_clone`, which needs no project)|
+
+#### `RecentProjects`
+
+JSON list at `<app config dir>/recent_projects.json`: `[{ "path", "name", "last_opened_ms" }]`, most recent first, capped at 20, de-duplicated by path. Written atomically; a missing or corrupt file is treated as an empty list. Over IPC each entry also reports `exists` (whether the folder is still there).
+
+### 5.10 `ipc`
+
+The only module that depends on Tauri (besides `lib.rs`). Commands are thin: parse arguments, call the domain, return. Highlights:
+
+- `dto.rs` — wire types that are not plain domain types: `DirEntryDto`, `ProjectInfoDto`, `FileDto`, `RecentProjectDto`, `ExportOptionsDto` (+ `ExportSourceDto`). `path_arg("")`/`"."` mean the root (only used by `file_list`); `file_arg` rejects it.
+- `events.rs` — channel-name constants, `event_name(&DomainEvent)`, and `spawn_event_bridge(app, rx)`. The bridge emits every event; if its receiver lags it emits `project:resync` (instead of dying) and keeps running; emit failures are logged, never panic. `project_open`/`project_create` start one bridge per project; it ends when the project is dropped.
+- `mod.rs` — `COMMAND_NAMES`, `register_commands(builder)` (the single `generate_handler!` list) and `new_app_state(config_dir)`.
+
+Tauri converts JavaScript argument names from camelCase to Rust snake_case (`authorName` → `author_name`); `tests/contract.rs` verifies every command's argument names against `commands.ts`.
+
+### 5.11 `lib.rs`
+
+The composition root. `run()` builds the Tauri app with the dialog plugin, registers all commands and manages the `Arc<App>` state (config dir = the app's config directory). **Graceful shutdown:** on `ExitRequested` the exit is prevented once, the open project is closed with `close(true)` (final flush) under a **5 s timeout**, errors/timeouts are logged to stderr, then `app.exit(0)` is called and allowed through (no exit loop).
+
+---
+
+## 6. IPC reference
+
+All commands are invoked through `invokeBackend(command, args)` (a thin wrapper over Tauri's `invoke`). Argument names below are the JavaScript names; **rejections are `MosaicErrorPayload`** objects (`{ code, message, details }`) which the bridge converts to `MosaicBackendError`. Every command except `project_open`, `project_create`, `project_close` (a no-op without a project), `project_recent_*` and `git_clone` fails with `NO_PROJECT_OPEN` when no project is open.
+
+### 6.1 Project
+
+|Command|Arguments|Returns|Notes|
+|---|---|---|---|
+|`project_open`|`path`|`ProjectInfo`|Flushes and closes the current project first. `NOT_A_PROJECT` if the path is not a directory. Initializes Git if needed. Starts event forwarding.|
+|`project_create`|`path`|`ProjectInfo`|Folder must be missing or empty, else `ALREADY_EXISTS`.|
+|`project_close`|—|`void`|Flushes; if the flush fails the project stays open and the error is returned.|
+|`project_flush`|—|`void`|Writes everything pending; first error since the last flush (e.g. `CONFLICT`).|
+|`project_dirty_summary`|—|`DirtySummary`|`{ pending_writes, in_flight }`|
+|`project_tree`|—|`DirEntryDto[]`|Whole tree, from memory.|
+|`project_reconcile`|—|`ReconcileReport`|Forces a full disk comparison (normally automatic).|
+|`project_recent_list`|—|`RecentProject[]`|Works without a project.|
+|`project_recent_remove`|`path`|`void`|Works without a project.|
+
+`ProjectInfo` = `{ path, name, branch: string \| null, tree: DirEntryDto[], dirty: DirtySummary }`.
+
+### 6.2 Files and directories
+
+|Command|Arguments|Returns|Errors / notes|
+|---|---|---|---|
+|`file_read`|`path`|`string`|`NOT_FOUND` if not loaded. Binary/too-large files return `""`.|
+|`file_snapshot`|`path`|`FileDto`|Content plus `{ on_disk_hash, dirty, conflicted, read_only }`.|
+|`file_write`|`path`, `content`|`void`|Memory first; saved in the background. `NOT_FOUND`, `UNSUPPORTED` (read-only / not loaded). Call it on every edit — the backend coalesces.|
+|`file_create`|`path`|`void`|`ALREADY_EXISTS`, `NOT_FOUND` (missing parent).|
+|`file_rename`|`from`, `to`|`void`|Files or folders; canvas folder renames carry the metadata file. `NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_PATH`.|
+|`file_delete`|`path`|`void`|Recursive; disk side goes to the OS trash.|
+|`file_list`|`dir`|`DirEntryDto[]`|Direct children; `""` or `"."` is the root.|
+|`dir_create`|`path`|`void`|`ALREADY_EXISTS`, `NOT_FOUND`.|
+|`file_resolve_conflict`|`path`, `resolution` (`"keep_mine"` \| `"take_theirs"`)|`void`|No-op if the file is not conflicted.|
+
+### 6.3 Canvas
+
+|Command|Arguments|Returns|Errors / notes|
+|---|---|---|---|
+|`canvas_load`|`folder`|`CanvasMeta`|`NOT_FOUND` (no metadata file), `INVALID_METADATA`. Tolerates dangling pieces.|
+|`canvas_save`|`folder`, `meta`|`void`|Validates; rejects dangling pieces and invalid values with `INVALID_METADATA`. Never touches Git.|
+|`canvas_create`|`folder`|`CanvasMeta`|Creates the folder if needed; `ALREADY_EXISTS` if a canvas is already there.|
+
+### 6.4 Git
+
+|Command|Arguments|Returns|Notes|
+|---|---|---|---|
+|`git_status`|—|`GitStatus`|Also updates the uncommitted counter.|
+|`git_commit`|`message`, `authorName`, `authorEmail`|`CommitInfo`|Flushes first. `GIT` error for empty message / nothing to commit; `CONFLICT` if a file is in conflict.|
+|`git_log`|`limit`, `offset`|`CommitInfo[]`||
+|`git_diff`|`from`, `to` (commit ids)|`DiffResult`|Canvas files carry a semantic `canvas` diff.|
+|`git_file_history`|`path`|`CommitInfo[]`||
+|`git_blame`|`path`, `start?`, `end?`|`BlameLine[]`|Both bounds or neither.|
+|`git_checkout_parallel`|`commit`|`string`|Absolute path of the exported sibling folder.|
+|`git_restore`|`commit`|`void`|Safety snapshot first; HEAD does not move.|
+|`git_clone`|`url`, `dest`|`void`|No open project needed.|
+|`git_push`|`remote`|`PushReport`||
+|`git_pull`|`remote`|`PullReport`|`conflicts` non-empty ⇒ the merge was aborted.|
+
+### 6.5 Export
+
+|Command|Arguments|Returns|
+|---|---|---|
+|`export_markdown`|`opts: ExportOptions`|`ExportReport`|
+|`export_docx`|`opts: ExportOptions`|`ExportReport`|
+
+```ts
+ExportOptions = {
+  source: { type: "folder"; folder: string } | { type: "explicit_order"; paths: string[] };
+  ordering?: "connections" | "spatial" | "alphabetical";  // default "connections"
+  include_toc?: boolean;       // default false
+  number_chapters?: boolean;   // default false
+  output: string;              // absolute path on the machine running the app
+}
+```
+
+### 6.6 Events
+
+Subscribe with `listenBackendEvents({...})` (one cleanup function). Payloads are the serialized `DomainEvent` (including its `type` field).
+
+|Channel|Payload|Meaning|
+|---|---|---|
+|`file:saved`|`{ type: "file_saved", path }`|A write reached the disk|
+|`file:save-failed`|`{ type: "save_failed", path \| null, kind, message }`|`kind`: `write_failed`, `drift_detected`, `operation_failed`, `cancelled`|
+|`file:external-change`|`{ type: "external_change", path, kind }`|`Modified`/`Created`/`Removed`; memory already updated, refresh the editor|
+|`file:conflict`|`{ type: "conflict", path, kind }`|Unsaved edits collide with the disk — ask the author, then `file_resolve_conflict`|
+|`project:dirty-changed`|`{ type: "dirty_changed", count }`|Files with unsaved changes|
+|`project:uncommitted-changed`|`{ type: "uncommitted_changed", count }`|Changes not yet committed to Git|
+|`project:tree-changed`|`{ type: "tree_changed" }`|Reload `project_tree`|
+|`project:resync`|`null`|The event queue overflowed: reload tree, dirty summary and open files|
+
+### 6.7 Error codes
+
+`IO`, `INVALID_PATH`, `INVALID_METADATA`, `NOT_FOUND`, `ALREADY_EXISTS`, `UNSUPPORTED`, `GIT`, `CONFLICT`, `NOT_A_PROJECT`, `NO_PROJECT_OPEN`, `AUTH_REQUIRED`, `EXPORT`, `INTERNAL`. `details` shapes are listed in [§5.1](#51-error). Rust and `types.ts` must declare exactly the same set (checked by the contract tests).
+
+### 6.8 Wire types (summary)
+
+Defined in `src/backend/types.ts`; the Rust side serializes to exactly these shapes.
+
+|TypeScript|Fields|
+|---|---|
+|`DirEntryDto`|`path`, `kind: "File"\|"Dir"`, `size`, `modified_ms`|
+|`DirtySummary`|`pending_writes`, `in_flight`|
+|`CanvasMeta`|`folder`, `schema_version`, `pieces: Record<path, PieceLayout>`, `connections`, `view_state`|
+|`PieceLayout` / `ViewState`|`x,y,w,h,collapsed` / `pan_x,pan_y,zoom`|
+|`Connection`|`id`, `from`, `to`, `label`|
+|`CommitInfo`|`id`, `short_id`, `message`, `author{name,email}`, `timestamp` (s)|
+|`GitStatus`|`branch`, `modified[]`, `added[]`, `deleted[]`, `untracked[]`|
+|`DiffResult` / `FileDiff`|`files[]` / `path`, `textual`, `canvas \| null`|
+|`CanvasDiff`|`added_pieces`, `removed_pieces`, `moved[{path,from,to}]`, `connections_added`, `connections_removed`|
+|`BlameLine`|`line_number`, `commit`, `author`, `timestamp`, `content`|
+|`PushReport` / `PullReport`|`updated, commits_pushed` / `updated, commits_pulled, conflicts[]`|
+|`ExportReport`|`documents`, `total_bytes`, `warnings[]`|
+|`ReconcileReport`|`scanned`, `drift_resolved`, `conflicts`|
+|`FileDto`|`path`, `content`, `on_disk_hash`, `dirty`, `conflicted`, `read_only`|
+|`RecentProject`|`path`, `name`, `last_opened_ms`, `exists`|
+
+---
+
+## 7. Key flows
+
+### 7.1 Editing a file
+
+```text
+file_write(path, text)
+  └─ store.write_file: hash → update memory → Clean→Dirty → dirty_changed(count)
+       └─ try_send(Write{snapshot, hash, expected_disk_hash})   (in_flight = true)
+            └─ worker coalesces; after 500 ms quiet (or 3 s max) →
+                 ensure_within_root → drift check → write_atomic (≤ 2 retries)
+                   └─ on_saved → store.on_persist_completed
+                        └─ latest hash? Clean + dirty_changed(count-1), file_saved
+                           └─ status_loop: 2 s quiet → git status → uncommitted_changed
+```
+
+Typing 100 characters in a second produces 100 `file_write` calls, **one** disk write, and one pair of `dirty_changed` events.
+
+### 7.2 External edit while the author has unsaved work
+
+1. The watcher reports `Modified` (or the write's drift check fires first for a queued write).
+2. `decide` sees: Dirty + disk hash ≠ memory ≠ last known → `ConflictModified`.
+3. The entry becomes Conflicted, `conflict` is emitted **once**, memory is untouched, nothing is enqueued.
+4. The author picks: `keep_mine` (overwrite the disk with the buffer) or `take_theirs` (reload from disk).
+
+Had the file been Clean, the change would simply have been reloaded with `external_change: Modified`.
+
+### 7.3 Renaming a canvas folder
+
+`file_rename("chapters", "story")` → memory: files, tree and the cached canvas (paths rewritten) move; `chapters/chapters.json` becomes `story/story.json` → queue: `Rename(chapters→story)`, then `Rename(story/chapters.json→story/story.json)`; pending writes under the old names are flushed _before_ the rename by the worker; dirty entries are re-queued under their new names. The canvas keeps loading because its file stores piece paths relative to its folder.
+
+### 7.4 Commit
+
+`git_commit` → `flush()` (disk now equals memory; an unresolved conflict aborts here with `CONFLICT`) → `git.commit` on a blocking thread → refresh status → `uncommitted_changed`.
+
+### 7.5 Restore a version
+
+`git_restore(commit)` → flush → snapshot ref `refs/mosaic/pre-restore/<ts>` → force working tree to the commit → `invalidate_disk_stamps` + `reconcile` (every changed file is reloaded or dropped, new files added; the frontend receives `external_change`/`tree_changed`) → status refresh. HEAD is unchanged; the author commits the restored state if desired.
+
+### 7.6 Pull
+
+`git_pull` → flush → refuse if uncommitted changes → fetch → fast-forward / merge (aborted on conflict) → if updated, re-sync memory → merge conflicted paths into the report → refresh status.
+
+### 7.7 Closing
+
+`project_close` / switching project: flush (abort and keep open on failure) → cancel tasks → stop watcher → final flush → stop worker. At application exit the same sequence runs with `force` under a 5 s timeout.
+
+---
+
+## 8. On-disk formats
+
+### 8.1 Canvas metadata — `<folder>/<folder>.json`
+
+Sorted keys, 2-space indentation, LF, trailing newline; numbers are written as floating point; piece and connection paths are relative to the canvas folder.
+
+```json
+{
+  "connections": [
+    { "from": "john.md", "id": 1, "label": "sister", "to": "anna.md" }
+  ],
+  "pieces": {
+    "anna.md": { "collapsed": true, "h": 240.0, "w": 320.0, "x": 400.0, "y": 10.5 },
+    "john.md": { "collapsed": false, "h": 240.0, "w": 320.0, "x": 0.0, "y": 0.0 }
+  },
+  "schemaVersion": 1,
+  "viewState": { "panX": 0.0, "panY": 0.0, "zoom": 1.0 }
+}
+```
+
+Note: the **file** uses camelCase keys (`schemaVersion`, `viewState`, `panX`); the **wire** format used over IPC uses snake_case (`schema_version`, `view_state`, `pan_x`).
+
+### 8.2 Temporary files
+
+Atomic writes create `.mosaic-tmp-*` files next to the target. They are ignored by the watcher, by scans and by Git (the rule is added to `.git/info/exclude`, never to `.gitignore`).
+
+### 8.3 Git refs created by the backend
+
+|Ref|Purpose|
+|---|---|
+|`refs/mosaic/pre-restore/<unix-ts>[-n]`|Safety snapshot taken before each restore|
+
+### 8.4 Recent projects — `<app config dir>/recent_projects.json`
+
+```json
+[ { "path": "/home/ana/My Book", "name": "My Book", "last_opened_ms": 1730000000000 } ]
+```
+
+---
+
+## 9. Configuration and tunables
+
+`ProjectConfig` (defaults) and constants:
+
+|Setting|Default|Where|Meaning|
+|---|---|---|---|
+|`persist.debounce`|500 ms|`PersistOptions`|Quiet time before a pending write is flushed|
+|`persist.max_wait`|3 s|`PersistOptions`|Maximum a write can be postponed by continuous edits|
+|`persist.max_retries`|2|`PersistOptions`|Retries for a failed write (50 ms backoff)|
+|`persist.verify_on_write`|true|`PersistOptions`|Drift check before overwriting|
+|`reconcile_interval`|30 s|`ProjectConfig`|Periodic full reconcile (skipped while writes are in flight)|
+|`resync_interval`|1 s|`ProjectConfig`|Retry of deferred/needs-enqueue commands|
+|`status_debounce`|2 s|`ProjectConfig`|Quiet time before git status is recomputed|
+|status safety tick|10 s|`tasks.rs`|Refresh when the cache was invalidated|
+|failed-write retry delay|5 s|`store/state.rs`|Before a `write_failed` entry is re-queued|
+|`MAX_LOAD_BYTES`|5 MiB|`store/state.rs`|Larger files load read-only|
+|queue capacity|1024|`project/mod.rs`|Persistence, event and watcher channels|
+|watcher debounce / bulk threshold|400 ms / 64 events|`fs/watch.rs`||
+|recent projects cap|20|`project/recent.rs`||
+|shutdown timeout|5 s|`lib.rs`||
+
+Tests use much shorter intervals through `ProjectConfig`.
+
+---
+
+## 10. Concurrency model
+
+- **Runtime:** Tokio. Every disk and Git operation runs in `spawn_blocking`; commands never block the async runtime. Store methods called directly from commands are in-memory only.
+- **Persistence worker:** a single task per project; the only writer to disk for document content.
+- **Locking rules** (to rule out deadlocks):
+    - No `DashMap` guard is held across an `.await` or while sending on a channel; events are collected and emitted after guards drop.
+    - The tree lock and file-entry guards are not held at the same time.
+    - The `deferred` queue lock is never held while sending on the persistence channel.
+    - Channel sends from synchronous code are always `try_send`.
+- **Ordering:** commands are enqueued in the order the store accepts them; the worker is a single consumer, so disk order equals issue order. Back-pressure falls back to the ordered `deferred` queue.
+- **Foreign threads:** the notify callback uses `try_send` only.
+- **Events:** `tokio::sync::broadcast`; a slow consumer lags (and is told to resync) rather than blocking producers.
+
+---
+
+## 11. Testing and quality gates
+
+|Suite|What it proves|
+|---|---|
+|Unit tests (130)|`error` shapes · `paths` rejection/normalization/serde · `fs` atomic writes, permissions, hashing, classification, scan, symlink defense, real watcher · `canvas` round-trip, determinism, migration, validation, diff · `persist` coalescing, debounce/max-wait, flush, drift, retries, ordering, shutdown/cancel, symlink refusal · `store` state machine, counters, rename/delete recursion, back-pressure ordering, conflicts, reconcile, canvas rules · `git` against temp repos and a local bare remote (diverged merge, aborted conflicts, restore snapshot, parallel checkout, auth redaction/provider) · `export` ordering, numbering, TOC anchors, DOCX validity · `project` integration with real worker/watcher/git|
+|`tests/architecture.rs` (4)|Dependency graph, `tauri` only in `ipc`, `std::fs` only in `fs` (+2 exceptions), no panicking shortcuts or `unsafe` in production code|
+|`tests/contract.rs` (8)|JSON keys of every wire type vs `types.ts`; enum values vs TS unions; error codes (exact set); event tags; every command in `commands.ts` exists, is registered, and has the same argument names|
+|`tests/e2e.rs` (1)|create → canvas → edit → flush → commit → export (arrow order, MD + DOCX) → external edit → canvas rename → restore → close with unsaved edit → reopen|
+
+```bash
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo clippy --lib -- -D warnings -W clippy::unwrap_used -W clippy::expect_used \
+                      -W clippy::panic -W clippy::indexing_slicing
+cargo test --lib --test architecture --test contract --test e2e      # with Tauri
+cargo test --no-default-features                                     # domain only
+```
+
+Not covered by automated tests: launching a real window and a real IPC round-trip, Windows/macOS behavior, and remote Git over HTTPS/SSH.
+
+---
+
+## 12. Extending the backend
+
+### Add a command
+
+1. Implement the domain behavior in `store`/`project` (with tests).
+2. Add a `#[tauri::command] pub async fn …` in the matching file under `ipc/commands/` (with a doc comment).
+3. Add it to `COMMAND_NAMES` and to the `generate_handler!` list in `ipc/mod.rs`.
+4. Add the wrapper to `commands.ts` (and any new type to `types.ts`), then copy both to `tests/fixtures/`. `tests/contract.rs` fails if the names or argument names do not match.
+
+### Add an event
+
+Add a `DomainEvent` variant (with `#[serde(tag = "type", rename_all = "snake_case")]` semantics), map it in `ipc/events.rs::event_name`, add the channel to `BackendEventMap` and its interface to `types.ts`, and extend `listenBackendEvents`.
+
+### Add a canvas schema version
+
+Bump `CURRENT_SCHEMA_VERSION`, add `v1_to_v2(Value) -> Value` and one `match` arm in `canvas/migrate.rs`, extend the on-disk struct in `canvas/schema.rs`, and add a migration test. Older files are migrated on load; the file on disk is rewritten with the new version at the next save.
+
+### Provide Git credentials
+
+Implement `CredentialsProvider` (for example backed by the OS keychain) and build the backend with `Git2Backend::with_credentials(Arc::new(provider))` in `ipc::new_app_state`. Push, pull and clone will then use it whenever the caller passes `GitAuth::None`.
+
+### Replace Git
+
+Implement `GitBackend` and return it from the factory passed to `App::new`. Nothing else depends on `git2`.
+
+### Add an export format
+
+Add a renderer next to `markdown.rs`/`docx.rs`, a variant in `ExportFormat`, and a command; ordering, warnings and atomic output are shared.
+
+---
+
+## 13. Frontend usage examples
+
+```ts
+import { backend, listenBackendEvents, MosaicBackendError } from "./backend";
+
+// Open a project and subscribe to its events
+const info = await backend.project.open("/home/ana/My Book");
+const stop = await listenBackendEvents({
+  "project:dirty-changed": (e) => setUnsaved(e.count),
+  "project:uncommitted-changed": (e) => setUncommitted(e.count),
+  "project:tree-changed": async () => setTree(await backend.project.tree()),
+  "file:external-change": async (e) => { if (e.path === current) setText(await backend.files.read(e.path)); },
+  "file:conflict": (e) => openConflictDialog(e.path, e.kind),
+  "file:save-failed": (e) => toast(`Could not save ${e.path ?? ""}: ${e.message}`),
+  "project:resync": async () => reloadEverything(),
+});
+
+// Editing: call on every change; the backend debounces and coalesces
+await backend.files.write("chapters/one.md", text);
+
+// Resolving a conflict (extra commands from frontend-patch)
+await backend.files.resolveConflict("chapters/one.md", "keep_mine"); // or "take_theirs"
+
+// Canvas
+const meta = await backend.canvas.load("chapters");
+meta.pieces["chapters/one.md"].x = 120;
+await backend.canvas.save("chapters", meta);
+
+// Commit (flushes first)
+await backend.git.commit("First draft", { name: "Ana", email: "ana@example.com" });
+
+// Export in connection order with TOC and chapter numbers
+const report = await backend.export.docx({
+  source: { type: "folder", folder: "chapters" },
+  include_toc: true,
+  number_chapters: true,
+  output: "/home/ana/Documents/book.docx",
+});
+report.warnings.forEach((w) => console.warn(w.kind, w.path));
+
+// Error handling by code
+try {
+  await backend.git.commit("x", author);
+} catch (e) {
+  if (e instanceof MosaicBackendError && e.code === "CONFLICT") promptToResolve(e.details?.path);
+  else throw e;
+}
+
+stop(); // remove listeners
+```
+
+---
+
+## 14. Limitations and known gaps
+
+- **Remote Git credentials:** `ipc::new_app_state` builds `Git2Backend::new()` without a provider (no keychain). Push/pull/clone work for local/file remotes and for whatever the system's default credentials allow; HTTPS tokens and SSH keys need a `CredentialsProvider` ([§12](#12-extending-the-backend)).
+- **Renaming a piece** does not rewrite canvases that reference it; the frontend must save the canvas with the new path (saving rejects dangling pieces, so stale keys must be replaced).
+- **Canvas diff** ignores size, collapsed state and viewport.
+- **`file_history`** does not follow renames.
+- **DOCX:** the table of contents is a plain list (no page numbers or Word field); raw HTML in Markdown is dropped.
+- **Memory model:** only `.md` files and canvas metadata are editable through the store; other files are visible in the tree but cannot be read or written through the IPC file commands.
+- **Large/binary files** (> 5 MiB, non-UTF-8, binary) are read-only.
+- **One project at a time** per application instance.
+- **Platforms:** developed and tested on Linux; the path handling and watcher code are written to be portable but Windows/macOS were not exercised. The OS trash must be available for `file_delete` to succeed.
+- **Logging:** the backend emits `tracing` events but installs no subscriber; add one in your binary to see them.
+- **Doctests** require `rustdoc` (none exist today).
+
+### Troubleshooting
+
+| Symptom                                            | Likely cause                                                                                       |
+| -------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| A file keeps showing as conflicted                 | Another program keeps rewriting it; resolve with `take_theirs`, or close the other program         |
+| `save_failed` with `write_failed` repeatedly       | Disk full, read-only folder, or permissions; the entry stays Dirty and is retried every ≥ 5 s      |
+| `CONFLICT` from `git_commit` / `project_flush`     | A file is in conflict; resolve it first                                                            |
+| `git_pull` reports `conflicts` and nothing changed | The merge was aborted on purpose; commit/merge manually or resolve upstream                        |
+| `file_delete` fails with `IO`                      | The OS trash is unavailable; the file was **not** deleted                                          |
+| New file on disk does not appear                   | Ignored by `.gitignore`, name invalid for `ProjectPath`, or inside `.git`; run `project_reconcile` |
+| Frontend state looks stale after heavy activity    | `project:resync` was emitted; reload tree, counters and open files                                 |

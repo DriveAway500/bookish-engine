@@ -121,12 +121,14 @@
             "id": "5c16079b1138a867",
             "type": "leaf",
             "state": {
-              "type": "image",
+              "type": "markdown",
               "state": {
-                "file": "Frontend/UI Example.svg"
+                "file": "Backend/Docs/Backend-Doc.md",
+                "mode": "source",
+                "source": false
               },
-              "icon": "lucide-image",
-              "title": "UI Example"
+              "icon": "lucide-file",
+              "title": "Backend-Doc"
             }
           }
         ],
@@ -299,12 +301,12 @@
   },
   "active": "5c16079b1138a867",
   "lastOpenFiles": [
+    "Frontend/UI Example.svg",
     "Backend/Prompt.md",
     "Backend/Module Internal Architecture.md",
     "Backend/Docs/Backend-Doc.md",
     "Frontend/Docs/Front-Doc.md",
     "Backend/Docs",
-    "Frontend/UI Example.svg",
     "Frontend/Docs",
     "Frontend/UI Detail.md",
     "About Mosaic.md",
