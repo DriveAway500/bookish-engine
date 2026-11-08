@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { devtools, persist } from "zustand/middleware";
 import { z } from "zod";
+import { pathMatches } from "@/lib/paths";
 
 export type Domain = "versions" | "structure" | "book";
 export type Theme = "light" | "dark" | "system";
@@ -49,6 +50,8 @@ interface UiConfigState {
   setLastProject: (p: string | null) => void;
   setPieceColor: (key: string, color: string | null) => void;
   setConnStyle: (key: string, patch: Partial<ConnStyle>) => void;
+  renamePaths: (from: string, to: string) => void;
+  removePaths: (path: string) => void;
 }
 
 export const useUiConfigStore = create<UiConfigState>()(
@@ -81,6 +84,23 @@ export const useUiConfigStore = create<UiConfigState>()(
           }),
         setConnStyle: (key, patch) =>
           set((s) => ({ connStyles: { ...s.connStyles, [key]: { dashed: s.connStyles[key]?.dashed ?? false, straight: s.connStyles[key]?.straight ?? false, ...patch } } })),
+        renamePaths: (from, to) => set((s) => {
+          const pieceColors: Record<string, string> = {};
+          for (const [key, value] of Object.entries(s.pieceColors)) {
+            pieceColors[pathMatches(key, from) ? `${to}${key.slice(from.length)}` : key] = value;
+          }
+          const connStyles: Record<string, ConnStyle> = {};
+          for (const [key, value] of Object.entries(s.connStyles)) {
+            const movedKey = key.startsWith(`${from}:`) ? `${to}${key.slice(from.length)}` : key;
+            connStyles[movedKey] = value;
+          }
+          return { pieceColors, connStyles };
+        }),
+        removePaths: (path) => set((s) => {
+          const pieceColors = Object.fromEntries(Object.entries(s.pieceColors).filter(([key]) => !pathMatches(key, path)));
+          const connStyles = Object.fromEntries(Object.entries(s.connStyles).filter(([key]) => !key.startsWith(`${path}:`)));
+          return { pieceColors, connStyles };
+        }),
       }),
       {
         name: "mosaicplus.ui",

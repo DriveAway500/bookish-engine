@@ -1,14 +1,14 @@
 import { useMemo, useState } from "react";
 import { FolderInput, Lock, RotateCcw } from "lucide-react";
 import { useProjectStore, useVersionsStore, type CanvasDiff } from "@/state";
-import { useOpenFile, useParallelVersion, useFileOps } from "@/hooks";
+import { useOpenFile, useParallelVersion, useFileOps, useRestoreVersion } from "@/hooks";
 import { Avatar, Spinner } from "@/shared/ui/misc";
 import { Button } from "@/shared/ui/button";
 import { fullDate } from "@/lib/time";
 import { cn } from "@/lib/utils";
 import { DiffView } from "./DiffView";
 import { parseUnifiedDiff } from "@/lib/diff";
-import { basename } from "@/lib/paths";
+import { basename, isMarkdown } from "@/lib/paths";
 
 type Tab = "text" | "canvas" | "files";
 
@@ -23,6 +23,7 @@ export function CommitDetail() {
   const branch = useProjectStore((s) => s.info?.branch ?? "main");
   const openFile = useOpenFile();
   const parallel = useParallelVersion();
+  const restoreVersion = useRestoreVersion();
   const ops = useFileOps();
   const [tab, setTab] = useState<Tab>("text");
   const [only, setOnly] = useState<string | null>(null);
@@ -36,13 +37,14 @@ export function CommitDetail() {
   if (!commit || !selectedId) return <div className="flex h-full items-center justify-center text-muted">Select a version to see what changed</div>;
   const files = diff?.files ?? [];
   const shown = only ? files.filter((f) => f.path === only) : files;
+  const historicalFile = only && isMarkdown(only) ? only : files.find((file) => isMarkdown(file.path))?.path;
 
   return (
     <section className="flex h-full min-w-0 flex-col bg-bg" aria-label="Version detail">
       <div className="shrink-0 border-b border-border px-7 pb-5 pt-6">
         <div className="flex items-center justify-between text-[10.5px] uppercase tracking-[0.12em] text-faint">
           <span>{compareId ? "Comparing two versions" : "Selected version"}</span>
-          <span className="font-mono normal-case tracking-normal">{branch} · {commit.short_id}</span>
+          <span className="flex items-center gap-2 font-mono normal-case tracking-normal">{commit.parents.length > 1 && <span className="rounded-full border border-border px-1.5 py-0.5 font-sans text-[10px]">Merge</span>}{branch} · {commit.short_id}</span>
         </div>
         <h2 className="mt-3 font-serif text-[30px] font-medium leading-tight">{commit.message.split("\n")[0]}</h2>
         <div className="mt-3 flex items-center gap-2 text-xs text-muted">
@@ -54,8 +56,9 @@ export function CommitDetail() {
           <span className="text-add-fg">+{totals.a} words</span><span className="text-del-fg">−{totals.r} words</span>
         </div>
         <div className="mt-4 flex gap-2">
-          <Button onClick={() => void parallel(commit.id)}><FolderInput size={14} /> Open as parallel folder</Button>
-          <Button onClick={() => { if (window.confirm("Restore this version? Your current text will be replaced by it.")) void useVersionsStore.getState().restore(commit.id); }}><RotateCcw size={14} /> Restore this version</Button>
+          <Button onClick={() => void parallel.openFolder(commit.id)}><FolderInput size={14} /> Open as parallel folder</Button>
+          <Button onClick={() => void parallel.openFileAtVersion(commit.id, historicalFile ?? "")} disabled={!historicalFile}><Lock size={14} /> Open file at this version</Button>
+          <Button onClick={() => { if (window.confirm("Your working folder will match this version. Nothing is committed and HEAD does not move. A safety snapshot of your current work is saved. Create a new version to keep it.")) void restoreVersion(commit.id); }}><RotateCcw size={14} /> Restore this version</Button>
         </div>
       </div>
 

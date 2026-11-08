@@ -34,8 +34,6 @@ interface VersionsState {
   stats: Record<string, CommitStats>;
   filters: Filters;
   fileTouchIds: string[];
-  /** Versions created locally since the last successful send (the bridge exposes no ahead/behind counters). */
-  unpushed: number;
   /** Create-version modal visibility (opened from the ghost node and the action bar). */
   createOpen: boolean;
   setCreateOpen: (v: boolean) => void;
@@ -54,7 +52,7 @@ interface VersionsState {
   push: () => Promise<void>;
   pull: () => Promise<PullReport | null>;
   openParallel: (id: string) => Promise<string | null>;
-  restore: (id: string) => Promise<void>;
+  restore: (id: string) => Promise<boolean>;
   onUncommittedChanged: () => void;
 }
 
@@ -68,10 +66,10 @@ export const useVersionsStore = create<VersionsState>()(
         const queue = ids.filter((id) => !get().stats[id]);
         const worker = async () => {
           for (let id = queue.shift(); id; id = queue.shift()) {
-            const idx = all.findIndex((c) => c.id === id);
-            const parent = all[idx + 1];
+            const commit = all.find((c) => c.id === id);
+            const parent = commit?.parents[0];
             if (!parent) continue;
-            try { const d = await gitApi.diff(parent.id, id); set((s) => ({ stats: { ...s.stats, [id]: statsOf(d) } })); } catch { /* summary is optional */ }
+            try { const d = await gitApi.diff(parent, id); set((s) => ({ stats: { ...s.stats, [id]: statsOf(d) } })); } catch { /* summary is optional */ }
           }
         };
         await Promise.all([worker(), worker()]);
@@ -81,14 +79,15 @@ export const useVersionsStore = create<VersionsState>()(
         const { selectedId, compareId, log, diffMode } = get();
         const token = ++diffToken;
         if (!selectedId) { set({ diff: null, isRoot: false, loadingDiff: false }); return; }
+        const selected = log.find((c) => c.id === selectedId);
         const idx = log.findIndex((c) => c.id === selectedId);
         let from: string | undefined, to: string | undefined;
         if (compareId) {
           const ci = log.findIndex((c) => c.id === compareId);
           [from, to] = ci > idx ? [compareId, selectedId] : [selectedId, compareId]; // older -> newer
         } else if (diffMode === "current") { from = selectedId; to = log[0]?.id; }
-        else { from = log[idx + 1]?.id; to = selectedId; }
-        if (!from || !to || from === to) { set({ diff: null, isRoot: !compareId && diffMode === "commit" && !from, loadingDiff: false }); return; }
+        else { from = selected?.parents[0]; to = selectedId; }
+        if (!from || !to || from === to) { set({ diff: null, isRoot: !compareId && diffMode === "commit" && (selected?.parents.length ?? 0) === 0, loadingDiff: false }); return; }
         set({ loadingDiff: true, isRoot: false });
         try {
           const diff = await gitApi.diff(from, to);
@@ -99,7 +98,7 @@ export const useVersionsStore = create<VersionsState>()(
 
       return {
         log: [], hasMore: false, page: 0, selectedId: null, compareId: null, diff: null, isRoot: false, diffMode: "commit",
-        stats: {}, filters: { query: "", path: null }, fileTouchIds: [], unpushed: 0,
+        stats: {}, filters: { query: "", path: null }, fileTouchIds: [],
         createOpen: false,
         setCreateOpen: (createOpen) => set({ createOpen }),
         loadingLog: false, loadingMore: false, loadingDiff: false, busy: { push: false, pull: false, commit: false },
@@ -138,9 +137,10 @@ export const useVersionsStore = create<VersionsState>()(
         createCommit: async (message, author) => {
           set((s) => ({ busy: { ...s.busy, commit: true } }));
           try {
+            const previousHead = get().log[0]?.id;
             const info = await gitApi.commit(message, author);
-            toast.success("Version created");
-            set((s) => ({ unpushed: s.unpushed + 1 }));
+            if (info.id === previousHead) toast.info("Nothing changed", { description: "The current version already contains all saved changes." });
+            else toast.success("Version created");
             await get().loadLog({ reset: true });
             await get().selectCommit(info.id);
             return info;
@@ -152,7 +152,6 @@ export const useVersionsStore = create<VersionsState>()(
           set((s) => ({ busy: { ...s.busy, push: true } }));
           try {
             const r = await gitApi.push();
-            set({ unpushed: 0 });
             toast.success(r.updated ? `Sent ${r.commits_pushed} version${r.commits_pushed === 1 ? "" : "s"}` : "Nothing to send");
           } catch (e) { fail(e, "push"); }
           finally { set((s) => ({ busy: { ...s.busy, push: false } })); }
@@ -161,8 +160,12 @@ export const useVersionsStore = create<VersionsState>()(
           set((s) => ({ busy: { ...s.busy, pull: true } }));
           try {
             const r = await gitApi.pull();
-            if (r.conflicts.length) toast.warning(`Received with ${r.conflicts.length} conflict${r.conflicts.length === 1 ? "" : "s"}`);
-            else toast.success(r.updated ? `Received ${r.commits_pulled} version${r.commits_pulled === 1 ? "" : "s"}` : "Already up to date");
+            if (r.conflicts.length) {
+              toast.warning("The remote merge was aborted", {
+                description: `Resolve these files manually outside MosaicPlus: ${r.conflicts.join(", ")}`,
+                duration: 10000,
+              });
+            } else toast.success(r.updated ? `Received ${r.commits_pulled} version${r.commits_pulled === 1 ? "" : "s"}` : "Already up to date");
             if (r.updated) await get().loadLog({ reset: true });
             return r;
           } catch (e) { fail(e, "pull"); return null; }
@@ -173,7 +176,8 @@ export const useVersionsStore = create<VersionsState>()(
           try { return await gitApi.checkoutParallel(id); } catch (e) { fail(e, "parallel"); return null; }
         },
         restore: async (id) => {
-          try { await gitApi.restore(id); toast.success("Version restored"); await get().loadLog({ reset: true }); } catch (e) { fail(e, "restore"); }
+          try { await gitApi.restore(id); toast.success("Working folder restored"); return true; }
+          catch (e) { fail(e, "restore"); return false; }
         },
 
         /** project:uncommitted-changed → cheap HEAD probe, full reload only when HEAD moved. */
@@ -200,5 +204,5 @@ export const selectVisibleLog = (s: Pick<VersionsState, "log" | "filters">): Com
 
 onProjectClosed(() => {
   clearTimeout(headTimer);
-  useVersionsStore.setState({ log: [], hasMore: false, selectedId: null, compareId: null, diff: null, stats: {}, fileTouchIds: [], unpushed: 0, filters: { query: "", path: null } });
+  useVersionsStore.setState({ log: [], hasMore: false, selectedId: null, compareId: null, diff: null, stats: {}, fileTouchIds: [], filters: { query: "", path: null } });
 });

@@ -54,6 +54,15 @@ pub async fn git_file_history(state: AppState<'_>, path: String) -> CmdResult<Ve
     current(&state).await?.file_history(&file_arg(&path)?).await
 }
 
+/// Content of a file as stored in a commit (read-only, no checkout).
+#[tauri::command]
+pub async fn git_file_at(state: AppState<'_>, commit: String, path: String) -> CmdResult<String> {
+    current(&state)
+        .await?
+        .file_at(&CommitId(commit), &file_arg(&path)?)
+        .await
+}
+
 /// Line authorship at HEAD.
 #[tauri::command]
 pub async fn git_blame(

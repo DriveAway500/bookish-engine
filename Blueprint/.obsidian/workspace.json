@@ -194,7 +194,8 @@
       }
     ],
     "direction": "horizontal",
-    "width": 265.5
+    "width": 200,
+    "collapsed": true
   },
   "right": {
     "id": "6671efe9c883d29d",
@@ -301,16 +302,16 @@
   },
   "active": "5c16079b1138a867",
   "lastOpenFiles": [
+    "About Mosaic.md",
+    "Frontend/Docs/Front-Doc.md",
+    "Frontend/UI Detail.md",
     "Frontend/UI Example.svg",
+    "Frontend/Bridge.md",
+    "Backend/Docs/Backend-Doc.md",
     "Backend/Prompt.md",
     "Backend/Module Internal Architecture.md",
-    "Backend/Docs/Backend-Doc.md",
-    "Frontend/Docs/Front-Doc.md",
     "Backend/Docs",
     "Frontend/Docs",
-    "Frontend/UI Detail.md",
-    "About Mosaic.md",
-    "Frontend/Bridge.md",
     "Backend/Info.md",
     "Untitled 1.md",
     "Frontend",

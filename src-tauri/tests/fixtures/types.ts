@@ -69,10 +69,18 @@ export interface CommitInfo {
   author: Author;
   /** Unix timestamp in seconds. */
   timestamp: number;
+  /** Parent commits: empty for the root commit, two for a merge. */
+  parents: CommitIdValue[];
 }
 
 export interface GitStatus {
   branch: string | null;
+  /** Remote-tracking branch such as "origin/main"; null if never pushed / no remote. */
+  upstream: string | null;
+  /** Local commits not on the remote (0 without a remote). */
+  ahead: number;
+  /** Remote commits not merged locally, as of the last fetch/pull. */
+  behind: number;
   modified: ProjectPath[];
   added: ProjectPath[];
   deleted: ProjectPath[];

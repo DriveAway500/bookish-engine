@@ -524,3 +524,110 @@ fn recent_list_is_mru_capped_and_tolerates_corruption() {
         .expect("recovers");
     assert_eq!(r.list().len(), 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn book_json_round_trips_through_the_project() {
+    let dir = tempfile::tempdir().expect("tmp");
+    write_disk(
+        dir.path(),
+        "book.json",
+        r#"{"version":1,"readingOrder":[]}"#,
+    );
+    let project = open(dir.path()).await;
+    let st = project.state().clone();
+    assert_eq!(
+        st.read_file(&p("book.json")).as_deref(),
+        Some(r#"{"version":1,"readingOrder":[]}"#)
+    );
+    st.write_file(
+        &p("book.json"),
+        r#"{"version":1,"readingOrder":["a.md"]}"#.into(),
+    )
+    .expect("write");
+    project.flush().await.expect("flush");
+    assert!(read_to_string(dir.path(), "book.json").contains("a.md"));
+    project.close().await.expect("close");
+
+    // no book.json yet: NOT_FOUND on read, then create + write works
+    let fresh = tempfile::tempdir().expect("fresh");
+    let project = open(fresh.path()).await;
+    assert!(project.state().read_file(&p("book.json")).is_none());
+    project
+        .state()
+        .create_file(&p("book.json"))
+        .expect("create");
+    project
+        .state()
+        .write_file(&p("book.json"), "{}".into())
+        .expect("write");
+    project.flush().await.expect("flush");
+    assert_eq!(read_to_string(fresh.path(), "book.json"), "{}");
+    project.close().await.expect("close");
+}
+
+fn read_to_string(dir: &Path, rel: &str) -> String {
+    std::fs::read_to_string(dir.join(rel)).expect("read")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn forced_close_works_when_a_conflict_blocks_the_normal_one() {
+    let recent_dir = tempfile::tempdir().expect("recent");
+    let recent = Arc::new(RecentProjects::new(recent_dir.path().join("recent.json")));
+    let mut slow = cfg();
+    slow.persist.debounce = Duration::from_secs(30);
+    slow.persist.max_wait = Duration::from_secs(60);
+    let app = App::new(
+        Arc::new(|| Arc::new(Git2Backend::new()) as Arc<dyn GitBackend>),
+        recent,
+        slow,
+    );
+    let dir = tempfile::tempdir().expect("tmp");
+    write_disk(dir.path(), "a.md", "base");
+    let (project, _) = app.open(dir.path()).await.expect("open");
+    project
+        .state()
+        .write_file(&p("a.md"), "mine".into())
+        .expect("write");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    write_disk(dir.path(), "a.md", "theirs");
+    // The normal close flushes first, hits the drift and refuses to close.
+    assert!(matches!(
+        app.close(false).await,
+        Err(MosaicError::Conflict { .. })
+    ));
+    assert!(app.current().await.is_ok(), "project is still open");
+    // Forcing closes it and leaves the external version on disk.
+    app.close(true).await.expect("force close");
+    assert!(matches!(
+        app.current().await,
+        Err(MosaicError::NoProjectOpen)
+    ));
+    assert_eq!(read_to_string(dir.path(), "a.md"), "theirs");
+    drop(project);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_at_reads_old_versions_through_the_project() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let project = open(dir.path()).await;
+    project.state().create_file(&p("a.md")).expect("create");
+    project
+        .state()
+        .write_file(&p("a.md"), "v1".into())
+        .expect("w");
+    let c1 = project.commit("one", &author()).await.expect("c1");
+    project
+        .state()
+        .write_file(&p("a.md"), "v2".into())
+        .expect("w");
+    project.commit("two", &author()).await.expect("c2");
+    assert_eq!(
+        project.file_at(&c1.id, &p("a.md")).await.expect("old"),
+        "v1"
+    );
+    assert_eq!(project.state().read_file(&p("a.md")).as_deref(), Some("v2"));
+    let log = project.log(5, 0).await.expect("log");
+    assert_eq!(log[0].parents, vec![c1.id.clone()]);
+    assert!(log[1].parents.is_empty());
+    project.close().await.expect("close");
+}

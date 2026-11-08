@@ -9,7 +9,7 @@ export function VersionsActionBar() {
   const sync = useSync();
   const query = useVersionsStore((s) => s.filters.query);
   const filterPath = useVersionsStore((s) => s.filters.path);
-  const label = sync.state === "synced" ? "Synchronized" : sync.state === "ahead" ? `${sync.unpushed} ahead` : "Conflicts";
+  const label = sync.state === "conflict" ? "Conflicts" : sync.label;
   return (
     <div className="flex h-12 shrink-0 items-center gap-3 border-t border-border bg-bg px-4">
       <Button variant="primary" onClick={() => useVersionsStore.getState().setCreateOpen(true)}><Plus size={15} /> Create version</Button>
@@ -17,8 +17,8 @@ export function VersionsActionBar() {
       <span className="flex items-center gap-1.5 text-xs text-muted">
         {sync.state === "synced" ? <CheckCheck size={14} /> : <StatusDot tone={sync.state === "conflict" ? "red" : "amber"} />} {label}
       </span>
-      <Button size="sm" disabled={sync.busy.push || sync.unpushed === 0} onClick={() => void sync.send()}>{sync.busy.push ? <Spinner /> : <ArrowUp size={13} />} Send</Button>
-      <Button size="sm" disabled={sync.busy.pull} onClick={() => void sync.receive()}>{sync.busy.pull ? <Spinner /> : <ArrowDown size={13} />} Receive</Button>
+      <Button size="sm" disabled={sync.busy.push || !sync.upstream || sync.ahead === 0} onClick={() => void sync.send()}>{sync.busy.push ? <Spinner /> : <ArrowUp size={13} />} Send</Button>
+      <Button size="sm" disabled={sync.busy.pull || !sync.upstream} onClick={() => void sync.receive()}>{sync.busy.pull ? <Spinner /> : <ArrowDown size={13} />} Receive</Button>
       <Menu>
         <MenuTrigger asChild><Button size="sm" variant="ghost"><Filter size={13} /> Filters <ChevronDown size={12} /></Button></MenuTrigger>
         <MenuContent>

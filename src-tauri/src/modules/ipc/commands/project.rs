@@ -31,10 +31,11 @@ pub async fn project_create<R: Runtime>(
     Ok(info.into())
 }
 
-/// Flushes and closes the open project.
+/// Flushes and closes the open project. Without `force`, a failing flush keeps
+/// the project open and returns the error; with `force` it closes regardless.
 #[tauri::command]
-pub async fn project_close(state: AppState<'_>) -> CmdResult<()> {
-    state.close(false).await
+pub async fn project_close(state: AppState<'_>, force: Option<bool>) -> CmdResult<()> {
+    state.close(force.unwrap_or(false)).await
 }
 
 /// Writes every pending edit to disk.

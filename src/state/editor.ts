@@ -1,14 +1,15 @@
 import { create } from "zustand";
 import { devtools } from "zustand/middleware";
 import { fileApi } from "@/backend";
-import type { ExternalKind } from "./types";
+import type { ExternalKind, SaveFailureKind } from "./types";
 import { useUiConfigStore } from "./uiConfig";
 import { useNoticesStore } from "./notices";
 import { useStructureStore } from "./structure";
 import { useBookStore } from "./book";
 import { onBeforeProjectClose, onProjectClosed } from "./lifecycle";
-import { basename } from "@/lib/paths";
+import { basename, pathMatches } from "@/lib/paths";
 import { arrayMove } from "@/lib/utils";
+import { toast } from "sonner";
 
 export type SaveState = "clean" | "pending" | "saving" | "error";
 export interface Tab {
@@ -18,17 +19,25 @@ export interface Tab {
   label: string;
   readOnly: boolean;
   pinned?: boolean;
-  /** Short commit hash for parallel versions. */
+  /** Short commit hash for parallel tabs. */
   hash?: string;
   /** For parallel tabs: the path of the same file in the present project. */
   currentPath?: string;
 }
-export interface OpenOptions { kind?: Tab["kind"]; label?: string; readOnly?: boolean; hash?: string; currentPath?: string }
+export interface OpenOptions {
+  kind?: Tab["kind"];
+  label?: string;
+  readOnly?: boolean;
+  hash?: string;
+  currentPath?: string;
+  /** Historical content fetched by `git_file_at`; avoids a project-relative file read. */
+  content?: string;
+}
 
 const AUTOSAVE_MS = 300;
 export const tabIdOf = (kind: Tab["kind"], path: string) => `${kind}:${path}`;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
-/** Last content handed to the backend per path; confirmed by `file:saved`. */
+/** Last content handed to the backend per path; confirmed by file:saved or a clean snapshot. */
 const inFlight = new Map<string, string>();
 
 interface EditorState {
@@ -42,6 +51,8 @@ interface EditorState {
   closeOthers: (tabId: string) => Promise<void>;
   closeAll: () => Promise<void>;
   closeByPath: (path: string) => Promise<void>;
+  closePaths: (path: string) => Promise<void>;
+  discardPaths: (path: string) => void;
   activate: (tabId: string) => void;
   togglePin: (tabId: string) => void;
   reorder: (fromId: string, toId: string) => void;
@@ -50,7 +61,9 @@ interface EditorState {
   flushAll: () => Promise<void>;
   reloadFromDisk: (path: string) => Promise<void>;
   returnToPresent: (tabId: string) => Promise<void>;
-  onFileSaved: (path: string) => void;
+  renamePaths: (from: string, to: string) => void;
+  onFileSaved: (path: string) => Promise<void>;
+  onSaveFailed: (path: string | null, kind: SaveFailureKind, message?: string) => void;
   onExternalChange: (path: string, kind: ExternalKind) => void;
 }
 
@@ -61,127 +74,286 @@ const patchPreviews = (path: string, content: string) => {
 
 export const useEditorStore = create<EditorState>()(
   devtools(
-    (set, get) => ({
-      tabs: [], activeTabId: null, buffers: {}, savedContent: {}, saveState: {},
+    (set, get) => {
+      const scheduleFlush = (tabId: string) => {
+        clearTimeout(timers.get(tabId));
+        timers.set(tabId, setTimeout(() => { void get().flush(tabId); }, AUTOSAVE_MS));
+      };
 
-      open: async (path, opts = {}) => {
-        const kind = opts.kind ?? "current";
-        const id = tabIdOf(kind, path);
-        if (!get().tabs.some((t) => t.id === id)) {
-          let content: string;
-          try { content = await fileApi.read(path); }
-          catch (e) { useNoticesStore.getState().report(e, "open-file"); throw e; }
-          const tab: Tab = { id, path, kind, label: opts.label ?? basename(path), readOnly: opts.readOnly ?? kind === "parallel", hash: opts.hash, currentPath: opts.currentPath };
-          set((s) => s.tabs.some((t) => t.id === id) ? s : ({
-            tabs: [...s.tabs, tab],
-            buffers: { ...s.buffers, [id]: content },
-            savedContent: { ...s.savedContent, [id]: content },
-            saveState: { ...s.saveState, [id]: "clean" },
+      return {
+        tabs: [], activeTabId: null, buffers: {}, savedContent: {}, saveState: {},
+
+        open: async (path, opts = {}) => {
+          const kind = opts.kind ?? "current";
+          const id = tabIdOf(kind, path);
+          if (!get().tabs.some((tab) => tab.id === id)) {
+            let content = opts.content;
+            let backendReadOnly = false;
+            try {
+              if (content === undefined) {
+                const snapshot = await fileApi.snapshot(path);
+                content = snapshot.content;
+                backendReadOnly = snapshot.read_only;
+                if (snapshot.conflicted) {
+                  useNoticesStore.getState().report(new Error(`Resolve the conflict for ${path} before continuing.`), "open-file");
+                }
+              }
+            } catch (error) {
+              useNoticesStore.getState().report(error, "open-file");
+              throw error;
+            }
+
+            const readOnly = Boolean(opts.readOnly || kind === "parallel" || backendReadOnly);
+            if (backendReadOnly && kind === "current") {
+              toast.warning("This file is read-only", { description: "It is binary, too large, or not valid UTF-8." });
+            }
+            const text = content ?? "";
+            const tab: Tab = {
+              id,
+              path,
+              kind,
+              label: opts.label ?? basename(path),
+              readOnly,
+              hash: opts.hash,
+              currentPath: opts.currentPath,
+            };
+            set((s) => s.tabs.some((entry) => entry.id === id) ? s : ({
+              tabs: [...s.tabs, tab],
+              buffers: { ...s.buffers, [id]: text },
+              savedContent: { ...s.savedContent, [id]: text },
+              saveState: { ...s.saveState, [id]: "clean" },
+            }));
+          }
+          set({ activeTabId: id });
+          useUiConfigStore.getState().setEditorVisible(true);
+          return id;
+        },
+
+        close: async (tabId) => {
+          await get().flush(tabId);
+          const { tabs, activeTabId } = get();
+          const idx = tabs.findIndex((tab) => tab.id === tabId);
+          if (idx < 0) return;
+          const next = tabs.filter((tab) => tab.id !== tabId);
+          const rest = (record: Record<string, unknown>) => Object.fromEntries(Object.entries(record).filter(([key]) => key !== tabId));
+          const nextActive = activeTabId === tabId ? (next[idx] ?? next[idx - 1] ?? null)?.id ?? null : activeTabId;
+          clearTimeout(timers.get(tabId));
+          timers.delete(tabId);
+          set((s) => ({
+            tabs: next,
+            activeTabId: nextActive,
+            buffers: rest(s.buffers) as Record<string, string>,
+            savedContent: rest(s.savedContent) as Record<string, string>,
+            saveState: rest(s.saveState) as Record<string, SaveState>,
           }));
-        }
-        set({ activeTabId: id });
-        useUiConfigStore.getState().setEditorVisible(true);
-        return id;
-      },
+          if (next.length === 0) useUiConfigStore.getState().setEditorVisible(false);
+        },
 
-      close: async (tabId) => {
-        await get().flush(tabId);
-        const { tabs, activeTabId } = get();
-        const idx = tabs.findIndex((t) => t.id === tabId);
-        if (idx < 0) return;
-        const next = tabs.filter((t) => t.id !== tabId);
-        const rest = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).filter(([k]) => k !== tabId));
-        const nextActive = activeTabId === tabId ? (next[idx] ?? next[idx - 1] ?? null)?.id ?? null : activeTabId;
-        set((s) => ({
-          tabs: next, activeTabId: nextActive,
-          buffers: rest(s.buffers) as Record<string, string>,
-          savedContent: rest(s.savedContent) as Record<string, string>,
-          saveState: rest(s.saveState) as Record<string, SaveState>,
-        }));
-        // Closing the last tab closes the panel; closing the panel never closes tabs.
-        if (next.length === 0) useUiConfigStore.getState().setEditorVisible(false);
-      },
+        closeOthers: async (tabId) => { for (const tab of get().tabs) if (tab.id !== tabId && !tab.pinned) await get().close(tab.id); get().activate(tabId); },
+        closeAll: async () => { for (const tab of [...get().tabs]) if (!tab.pinned) await get().close(tab.id); },
+        closeByPath: async (path) => { for (const tab of get().tabs.filter((entry) => entry.path === path)) await get().close(tab.id); },
+        closePaths: async (path) => {
+          for (const tab of get().tabs.filter((entry) =>
+            (entry.kind === "current" && pathMatches(entry.path, path)) ||
+            (entry.kind === "parallel" && entry.currentPath !== undefined && pathMatches(entry.currentPath, path)))) {
+            await get().close(tab.id);
+          }
+        },
+        discardPaths: (path) => {
+          const removed = get().tabs.filter((entry) =>
+            (entry.kind === "current" && pathMatches(entry.path, path)) ||
+            (entry.kind === "parallel" && entry.currentPath !== undefined && pathMatches(entry.currentPath, path)));
+          if (!removed.length) return;
+          const ids = new Set(removed.map((tab) => tab.id));
+          for (const tab of removed) {
+            clearTimeout(timers.get(tab.id));
+            timers.delete(tab.id);
+            if (tab.kind === "current") inFlight.delete(tab.path);
+          }
+          set((state) => {
+            const tabs = state.tabs.filter((tab) => !ids.has(tab.id));
+            const rest = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => !ids.has(id)));
+            return {
+              tabs,
+              activeTabId: state.activeTabId && ids.has(state.activeTabId) ? tabs[0]?.id ?? null : state.activeTabId,
+              buffers: rest(state.buffers),
+              savedContent: rest(state.savedContent),
+              saveState: rest(state.saveState),
+            };
+          });
+          if (get().tabs.length === 0) useUiConfigStore.getState().setEditorVisible(false);
+        },
 
-      closeOthers: async (tabId) => { for (const t of get().tabs) if (t.id !== tabId && !t.pinned) await get().close(t.id); get().activate(tabId); },
-      closeAll: async () => { for (const t of [...get().tabs]) if (!t.pinned) await get().close(t.id); },
-      closeByPath: async (path) => { for (const t of get().tabs.filter((x) => x.path === path)) await get().close(t.id); },
+        activate: (tabId) => { set({ activeTabId: tabId }); useUiConfigStore.getState().setEditorVisible(true); },
+        togglePin: (tabId) => set((s) => ({ tabs: s.tabs.map((tab) => (tab.id === tabId ? { ...tab, pinned: !tab.pinned } : tab)) })),
+        reorder: (fromId, toId) => set((s) => ({ tabs: arrayMove(s.tabs, s.tabs.findIndex((tab) => tab.id === fromId), s.tabs.findIndex((tab) => tab.id === toId)) })),
 
-      activate: (tabId) => { set({ activeTabId: tabId }); useUiConfigStore.getState().setEditorVisible(true); },
-      togglePin: (tabId) => set((s) => ({ tabs: s.tabs.map((t) => (t.id === tabId ? { ...t, pinned: !t.pinned } : t)) })),
-      reorder: (fromId, toId) =>
-        set((s) => ({ tabs: arrayMove(s.tabs, s.tabs.findIndex((t) => t.id === fromId), s.tabs.findIndex((t) => t.id === toId)) })),
+        setBuffer: (tabId, content) => {
+          const tab = get().tabs.find((entry) => entry.id === tabId);
+          if (!tab || tab.readOnly) return;
+          clearTimeout(timers.get(tabId));
+          const same = content === get().savedContent[tabId];
+          set((s) => ({
+            buffers: { ...s.buffers, [tabId]: content },
+            saveState: { ...s.saveState, [tabId]: same ? "clean" : "pending" },
+          }));
+          patchPreviews(tab.path, content);
+          if (!same) scheduleFlush(tabId);
+        },
 
-      setBuffer: (tabId, content) => {
-        const tab = get().tabs.find((t) => t.id === tabId);
-        if (!tab || tab.readOnly) return;
-        clearTimeout(timers.get(tabId));
-        const same = content === get().savedContent[tabId];
-        set((s) => ({ buffers: { ...s.buffers, [tabId]: content }, saveState: { ...s.saveState, [tabId]: same ? "clean" : "pending" } }));
-        patchPreviews(tab.path, content);
-        if (!same) timers.set(tabId, setTimeout(() => { void get().flush(tabId); }, AUTOSAVE_MS));
-      },
+        flush: async (tabId) => {
+          clearTimeout(timers.get(tabId));
+          timers.delete(tabId);
+          const tab = get().tabs.find((entry) => entry.id === tabId);
+          if (!tab || tab.readOnly) return;
+          const content = get().buffers[tabId];
+          if (content === undefined) return;
+          if (content === get().savedContent[tabId] && get().saveState[tabId] !== "error") {
+            set((s) => ({ saveState: { ...s.saveState, [tabId]: "clean" } }));
+            return;
+          }
 
-      flush: async (tabId) => {
-        clearTimeout(timers.get(tabId));
-        timers.delete(tabId);
-        const tab = get().tabs.find((t) => t.id === tabId);
-        if (!tab || tab.readOnly) return;
-        const content = get().buffers[tabId];
-        if (content === undefined) return;
-        if (content === get().savedContent[tabId] && get().saveState[tabId] !== "error") {
-          set((s) => ({ saveState: { ...s.saveState, [tabId]: "clean" } }));
-          return;
-        }
-        set((s) => ({ saveState: { ...s.saveState, [tabId]: "saving" } }));
-        try {
-          inFlight.set(tab.path, content);
-          await fileApi.write(tab.path, content);
-          // "Saved" is only shown once `file:saved` arrives (see onFileSaved).
-        } catch (e) {
-          set((s) => ({ saveState: { ...s.saveState, [tabId]: "error" } }));
-          useNoticesStore.getState().report(e, "save");
-        }
-      },
+          set((s) => ({ saveState: { ...s.saveState, [tabId]: "saving" } }));
+          try {
+            inFlight.set(tab.path, content);
+            await fileApi.write(tab.path, content);
+            // file_write acknowledges the in-memory update, not the disk write. Identical
+            // content may emit no file:saved event, so consult the backend snapshot.
+            const snapshot = await fileApi.snapshot(tab.path);
+            if (!snapshot.dirty) {
+              const current = get().buffers[tabId];
+              set((s) => ({
+                savedContent: { ...s.savedContent, [tabId]: content },
+                saveState: { ...s.saveState, [tabId]: current === content ? "clean" : "pending" },
+              }));
+              if (current === content) inFlight.delete(tab.path);
+              else scheduleFlush(tabId);
+            }
+          } catch (error) {
+            inFlight.delete(tab.path);
+            set((s) => ({ saveState: { ...s.saveState, [tabId]: "error" } }));
+            useNoticesStore.getState().report(error, "save");
+          }
+        },
 
-      flushAll: async () => { await Promise.all(get().tabs.map((t) => get().flush(t.id))); },
+        flushAll: async () => { await Promise.all(get().tabs.map((tab) => get().flush(tab.id))); },
 
-      reloadFromDisk: async (path) => {
-        const content = await fileApi.read(path);
-        const id = tabIdOf("current", path);
-        if (!get().tabs.some((t) => t.id === id)) return;
-        clearTimeout(timers.get(id));
-        set((s) => ({ buffers: { ...s.buffers, [id]: content }, savedContent: { ...s.savedContent, [id]: content }, saveState: { ...s.saveState, [id]: "clean" } }));
-        patchPreviews(path, content);
-      },
+        reloadFromDisk: async (path) => {
+          const snapshot = await fileApi.snapshot(path);
+          const id = tabIdOf("current", path);
+          if (!get().tabs.some((tab) => tab.id === id)) return;
+          clearTimeout(timers.get(id));
+          timers.delete(id);
+          inFlight.delete(path);
+          set((s) => ({
+            buffers: { ...s.buffers, [id]: snapshot.content },
+            savedContent: { ...s.savedContent, [id]: snapshot.content },
+            saveState: { ...s.saveState, [id]: "clean" },
+            tabs: s.tabs.map((tab) => tab.id === id ? { ...tab, readOnly: snapshot.read_only } : tab),
+          }));
+          patchPreviews(path, snapshot.content);
+        },
 
-      returnToPresent: async (tabId) => {
-        const tab = get().tabs.find((t) => t.id === tabId);
-        if (!tab) return;
-        await get().close(tabId);
-        await get().open(tab.currentPath ?? tab.path);
-      },
+        returnToPresent: async (tabId) => {
+          const tab = get().tabs.find((entry) => entry.id === tabId);
+          if (!tab) return;
+          await get().close(tabId);
+          await get().open(tab.currentPath ?? tab.path);
+        },
 
-      onFileSaved: (path) => {
-        const id = tabIdOf("current", path);
-        const written = inFlight.get(path);
-        const s = get();
-        if (!s.tabs.some((t) => t.id === id) || written === undefined) return;
-        set({
-          savedContent: { ...s.savedContent, [id]: written },
-          saveState: { ...s.saveState, [id]: s.buffers[id] === written ? "clean" : s.saveState[id] },
-        });
-      },
+        renamePaths: (from, to) => {
+          const remap = (path: string) => pathMatches(path, from) ? `${to}${path.slice(from.length)}` : path;
+          set((s) => {
+            const idMap = new Map<string, string>();
+            const tabs = s.tabs.map((tab) => {
+              if (tab.kind === "current" && pathMatches(tab.path, from)) {
+                const path = remap(tab.path);
+                const id = tabIdOf(tab.kind, path);
+                idMap.set(tab.id, id);
+                return { ...tab, id, path, label: basename(path) };
+              }
+              if (tab.kind === "parallel" && tab.currentPath && pathMatches(tab.currentPath, from)) {
+                return { ...tab, currentPath: remap(tab.currentPath) };
+              }
+              return tab;
+            });
+            const moveRecord = <T,>(record: Record<string, T>) => {
+              const next: Record<string, T> = {};
+              for (const [key, value] of Object.entries(record)) next[idMap.get(key) ?? key] = value;
+              return next;
+            };
+            return {
+              tabs,
+              activeTabId: s.activeTabId ? idMap.get(s.activeTabId) ?? s.activeTabId : null,
+              buffers: moveRecord(s.buffers),
+              savedContent: moveRecord(s.savedContent),
+              saveState: moveRecord(s.saveState),
+            };
+          });
+          for (const [oldId, timer] of [...timers.entries()]) {
+            if (!oldId.startsWith("current:")) continue;
+            const oldPath = oldId.slice("current:".length);
+            if (!pathMatches(oldPath, from)) continue;
+            const newId = tabIdOf("current", remap(oldPath));
+            clearTimeout(timer);
+            timers.delete(oldId);
+            timers.set(newId, setTimeout(() => { void get().flush(newId); }, AUTOSAVE_MS));
+          }
+          for (const [oldPath, content] of [...inFlight.entries()]) {
+            if (pathMatches(oldPath, from)) {
+              inFlight.delete(oldPath);
+              inFlight.set(remap(oldPath), content);
+            }
+          }
+        },
 
-      onExternalChange: (path, kind) => {
-        const id = tabIdOf("current", path);
-        const s = get();
-        if (!s.tabs.some((t) => t.id === id)) return;
-        // Dirty buffers are handled by the conflict flow; clean ones simply follow the disk.
-        if (s.saveState[id] !== "clean") return;
-        if (kind === "Removed") void get().close(id);
-        else void get().reloadFromDisk(path).catch((e) => useNoticesStore.getState().report(e, "external-change"));
-      },
-    }),
+        onFileSaved: async (path) => {
+          const id = tabIdOf("current", path);
+          if (!get().tabs.some((tab) => tab.id === id) || inFlight.get(path) === undefined) return;
+          let snapshot: Awaited<ReturnType<typeof fileApi.snapshot>>;
+          try {
+            snapshot = await fileApi.snapshot(path);
+          } catch (error) {
+            useNoticesStore.getState().report(error, "save-confirmation");
+            return;
+          }
+          // A delayed event for an older write may arrive while a newer buffer is pending.
+          // Only call the tab clean when the backend confirms the current snapshot is durable.
+          if (snapshot.dirty) return;
+          const state = get();
+          if (!state.tabs.some((tab) => tab.id === id)) { inFlight.delete(path); return; }
+          inFlight.delete(path);
+          const unchanged = state.buffers[id] === snapshot.content;
+          set((s) => ({
+            savedContent: { ...s.savedContent, [id]: snapshot.content },
+            saveState: { ...s.saveState, [id]: unchanged ? "clean" : "pending" },
+          }));
+          if (!unchanged) scheduleFlush(id);
+        },
+
+        onSaveFailed: (path, kind, message) => {
+          if (!path) return;
+          inFlight.delete(path);
+          const id = tabIdOf("current", path);
+          if (get().tabs.some((tab) => tab.id === id)) {
+            set((s) => ({ saveState: { ...s.saveState, [id]: "error" } }));
+          }
+          // A drift failure is followed by file:conflict, which owns the user-facing flow.
+          if (kind !== "drift_detected") {
+            toast.error("Could not save file", { description: message || kind.replaceAll("_", " ") });
+          }
+        },
+
+        onExternalChange: (path, kind) => {
+          const id = tabIdOf("current", path);
+          const state = get();
+          if (!state.tabs.some((tab) => tab.id === id)) return;
+          if (state.saveState[id] !== "clean") return;
+          if (kind === "Removed") void get().close(id);
+          else void get().reloadFromDisk(path).catch((error) => useNoticesStore.getState().report(error, "external-change"));
+        },
+      };
+    },
     { name: "editor" },
   ),
 );

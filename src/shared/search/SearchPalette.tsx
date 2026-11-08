@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, GitCommit, Search, Settings as SettingsIcon, Moon } from "lucide-react";
 import { useProjectStore, useUiConfigStore, useVersionsStore } from "@/state";
-import { useOpenFile } from "@/hooks";
+import { useFileOps, useOpenFile } from "@/hooks";
 import { Kbd } from "@/shared/ui/misc";
-import { basename, dirname, isHidden } from "@/lib/paths";
+import { basename, dirname, isHidden, isMarkdown, isProjectMetadataPath } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 
 type Hit = { key: string; icon: typeof FileText; title: string; sub?: string; run: () => void };
@@ -17,6 +17,7 @@ export function SearchPalette({ onOpenSettings }: { onOpenSettings: () => void }
   const tree = useProjectStore((s) => s.tree);
   const log = useVersionsStore((s) => s.log);
   const openFile = useOpenFile();
+  const ops = useFileOps();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -30,9 +31,9 @@ export function SearchPalette({ onOpenSettings }: { onOpenSettings: () => void }
     const ql = q.trim().toLowerCase();
     if (!ql) return [];
     const files: Hit[] = tree
-      .filter((e) => e.kind === "File" && !isHidden(e.path) && e.path.toLowerCase().includes(ql))
+      .filter((e) => e.kind === "File" && !isHidden(e.path) && !isProjectMetadataPath(e.path) && e.path.toLowerCase().includes(ql))
       .slice(0, 6)
-      .map((e) => ({ key: "f" + e.path, icon: FileText, title: basename(e.path), sub: dirname(e.path), run: () => void openFile(e.path) }));
+      .map((e) => ({ key: "f" + e.path, icon: FileText, title: basename(e.path), sub: dirname(e.path), run: () => { if (isMarkdown(e.path)) void openFile(e.path); else void ops.revealOnDisk(e.path); } }));
     const commits: Hit[] = log
       .filter((c) => c.message.toLowerCase().includes(ql) || c.short_id.startsWith(ql))
       .slice(0, 4)
@@ -45,7 +46,7 @@ export function SearchPalette({ onOpenSettings }: { onOpenSettings: () => void }
       { key: "s-theme", icon: Moon, title: "Toggle dark theme", sub: "Appearance", run: () => { const u = useUiConfigStore.getState(); u.setTheme(document.documentElement.classList.contains("dark") ? "light" : "dark"); } },
     ].filter((s) => s.title.toLowerCase().includes(ql) || s.sub.toLowerCase().includes(ql));
     return [...files, ...commits, ...settings];
-  }, [q, tree, log, openFile, onOpenSettings]);
+  }, [q, tree, log, openFile, ops, onOpenSettings]);
 
   const choose = (h: Hit | undefined) => { if (!h) return; h.run(); setQ(""); input.current?.blur(); };
 

@@ -1,7 +1,7 @@
 export const basename = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 export const dirname = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 export const join = (...parts: string[]) => parts.filter(Boolean).join("/").replace(/\/+/g, "/");
-export const isMarkdown = (p: string) => /\.(md|markdown)$/i.test(p);
+export const isMarkdown = (p: string) => /\.md$/i.test(p);
 export const isHidden = (p: string) => p.split("/").some((s) => s.startsWith("."));
 export const stripExt = (p: string) => p.replace(/\.[^./]+$/, "");
 export const segments = (p: string) => p.split("/").filter(Boolean);
@@ -18,3 +18,18 @@ export function uniqueName(folder: string, base: string, ext: string, existing: 
   while (existing.has(candidate)) { i += 1; candidate = join(folder, `${base}-${i}${ext}`); }
   return candidate;
 }
+
+/** Exact backend convention: `<folder>/<folder-basename>.json`. The project root has no canvas. */
+export const canvasMetadataPath = (folder: string) =>
+  folder ? `${folder}/${basename(folder)}.json` : null;
+
+export const isCanvasMetadataPath = (path: string) => {
+  const folder = dirname(path);
+  return folder !== "" && path === canvasMetadataPath(folder);
+};
+
+export const isProjectMetadataPath = (path: string) =>
+  path === "book.json" || isCanvasMetadataPath(path);
+
+export const pathMatches = (path: string, parent: string) =>
+  path === parent || path.startsWith(`${parent}/`);

@@ -31,8 +31,9 @@ export const projectApi = {
     return invokeBackend("project_create", { path });
   },
 
-  close(): Promise<void> {
-    return invokeBackend("project_close");
+  /** Without `force`, a failing flush keeps the project open and rejects. */
+  close(force = false): Promise<void> {
+    return invokeBackend("project_close", { force });
   },
 
   flush(): Promise<void> {
@@ -149,6 +150,11 @@ export const gitApi = {
       start: range?.start ?? null,
       end: range?.end ?? null,
     });
+  },
+
+  /** Content of `path` as stored in `commit` (read-only; no checkout). */
+  fileAt(commit: CommitIdValue, path: ProjectPath): Promise<string> {
+    return invokeBackend("git_file_at", { commit, path });
   },
 
   checkoutParallel(commit: CommitIdValue): Promise<string> {

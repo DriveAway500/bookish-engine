@@ -20,7 +20,7 @@ interface Props {
   onRestore: () => void;
 }
 
-/** One row of the vertical graph. History is linear in v1 (the bridge exposes no parents). */
+/** One row of the version history; merge commits are marked even while the v1 graph stays linear. */
 export function CommitNode({ commit, isHead, selected, compared, touchesActive, summary, isLast, onClick, onParallel, onRestore }: Props) {
   return (
     <ContextMenu>
@@ -41,6 +41,7 @@ export function CommitNode({ commit, isHead, selected, compared, touchesActive, 
               <span className={cn("mt-0.5 flex items-center gap-2 text-[13px]", selected ? "font-semibold" : "font-medium")}>
                 <span className="truncate">{commit.message.split("\n")[0]}</span>
                 {isHead && <span className="shrink-0 rounded-full border border-accent/40 px-1.5 text-[10px] font-medium text-accent">HEAD</span>}
+                {commit.parents.length > 1 && <span className="shrink-0 rounded-full border border-border px-1.5 text-[10px] font-medium text-muted">Merge</span>}
               </span>
               <span className="mt-0.5 block truncate text-[11px] text-muted">{summary}</span>
             </span>

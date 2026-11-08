@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Filter, GitBranch } from "lucide-react";
 import { selectVisibleLog, useEditorStore, useProjectStore, useVersionsStore, selectUncommittedCount } from "@/state";
-import { useParallelVersion } from "@/hooks";
+import { useParallelVersion, useRestoreVersion } from "@/hooks";
 import { Spinner } from "@/shared/ui/misc";
 import { Button } from "@/shared/ui/button";
 import { cn } from "@/lib/utils";
@@ -24,6 +24,7 @@ export function CommitTree() {
   const uncommitted = useProjectStore(selectUncommittedCount);
   const activePath = useEditorStore((s) => s.tabs.find((t) => t.id === s.activeTabId)?.path ?? null);
   const parallel = useParallelVersion();
+  const restoreVersion = useRestoreVersion();
   const box = useRef<HTMLDivElement>(null);
   const [scroll, setScroll] = useState(0);
   const [height, setHeight] = useState(600);
@@ -85,8 +86,8 @@ export function CommitTree() {
                   key={c.id} commit={c} isHead={fullLog[0]?.id === c.id} selected={selectedId === c.id} compared={compareId === c.id}
                   touchesActive={touch.includes(c.id)} summary={summaryOf(c.id, idx)} isLast={idx === log.length - 1}
                   onClick={(e) => { const v = useVersionsStore.getState(); if (e.metaKey || e.ctrlKey) void v.setCompare(compareId === c.id ? null : c.id); else void v.selectCommit(c.id); }}
-                  onParallel={() => void parallel(c.id)}
-                  onRestore={() => { if (window.confirm("Restore this version? Your current text will be replaced by it.")) void useVersionsStore.getState().restore(c.id); }}
+                  onParallel={() => void parallel.openFolder(c.id)}
+                  onRestore={() => { if (window.confirm("Your working folder will match this version. Nothing is committed and HEAD does not move. A safety snapshot of your current work is saved. Create a new version to keep it.")) void restoreVersion(c.id); }}
                 />
               );
             })}

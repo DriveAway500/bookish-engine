@@ -825,3 +825,50 @@ fn event_wire_format_matches_the_ts_contract() {
     .expect("v");
     assert_eq!(d, serde_json::json!({"pending_writes":1,"in_flight":2}));
 }
+
+#[test]
+fn project_files_like_book_json_are_loadable_and_editable() {
+    assert!(is_loadable_path(&p("book.json")));
+    assert!(!is_loadable_path(&p("sub/book.json")), "only the root one");
+    assert!(!is_loadable_path(&p("other.json")));
+    assert!(
+        is_loadable_path(&p("chars/chars.json")),
+        "canvas metadata still loads"
+    );
+
+    let mut f = fx();
+    f.seed("book.json", r#"{"version":1}"#);
+    assert_eq!(
+        f.st.read_file(&p("book.json")).as_deref(),
+        Some(r#"{"version":1}"#)
+    );
+    f.st.write_file(&p("book.json"), r#"{"version":1,"readingOrder":[]}"#.into())
+        .expect("write");
+    assert!(
+        matches!(&f.commands()[..], [PersistCommand::Write { path, .. }] if *path == p("book.json"))
+    );
+
+    // created from scratch: file_create then write (what the frontend does)
+    f.st.create_file(&p("other-book.md")).expect("create");
+    // appearing on disk behind our back is picked up by reconcile
+    fs::write(f.dir.path().join("late-book.md"), "x").expect("w");
+    external_edit(&f, "book.json", "{}");
+    let evs_before = f.events().len();
+    let _ = evs_before;
+    let report = f.st.reconcile().expect("reconcile");
+    assert!(report.drift_resolved >= 1);
+}
+
+#[test]
+fn book_json_missing_is_not_found_then_creatable() {
+    let f = fx();
+    assert!(matches!(
+        f.st.write_file(&p("book.json"), "{}".into()),
+        Err(MosaicError::NotFound { .. })
+    ));
+    f.st.create_file(&p("book.json"))
+        .expect("create at the root");
+    f.st.write_file(&p("book.json"), "{}".into())
+        .expect("then write");
+    assert_eq!(f.st.read_file(&p("book.json")).as_deref(), Some("{}"));
+}

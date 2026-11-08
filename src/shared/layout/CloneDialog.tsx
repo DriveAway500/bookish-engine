@@ -14,7 +14,7 @@ export function CloneDialog({ open, onOpenChange }: { open: boolean; onOpenChang
           <Input autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://…/the-quiet-atlas.git" />
           <div className="flex justify-end gap-2">
             <Button onClick={() => onOpenChange(false)}>Cancel</Button>
-            <Button variant="primary" disabled={!url.trim() || loading} onClick={async () => { await cloneRepo(url.trim()); onOpenChange(false); }}>
+            <Button variant="primary" disabled={!url.trim() || loading} onClick={async () => { if (await cloneRepo(url.trim())) onOpenChange(false); }}>
               Choose folder and clone
             </Button>
           </div>

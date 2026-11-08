@@ -28,12 +28,16 @@ pub fn run() {
     let shutting_down = Arc::new(AtomicBool::new(false));
     let exit_allowed = Arc::new(AtomicBool::new(false));
 
-    let builder = register_commands(tauri::Builder::default().plugin(tauri_plugin_dialog::init()))
-        .setup(|app| {
-            let config_dir = app.path().app_config_dir()?;
-            app.manage(new_app_state(config_dir));
-            Ok(())
-        });
+    let builder = register_commands(
+        tauri::Builder::default()
+            .plugin(tauri_plugin_dialog::init())
+            .plugin(tauri_plugin_opener::init()),
+    )
+    .setup(|app| {
+        let config_dir = app.path().app_config_dir()?;
+        app.manage(new_app_state(config_dir));
+        Ok(())
+    });
 
     let app = match builder.build(tauri::generate_context!()) {
         Ok(app) => app,

@@ -24,7 +24,7 @@ export function TopBar() {
   const ops = useFileOps();
   const [clone, setClone] = useState(false);
   const [settings, setSettings] = useState(false);
-  const dot = sync.state === "conflict" ? "red" : sync.state === "ahead" ? "amber" : "green";
+  const dot = sync.state === "conflict" ? "red" : ["ahead", "behind", "diverged", "no-remote"].includes(sync.state) ? "amber" : "green";
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-4 border-b border-border bg-bg px-5">
@@ -61,9 +61,9 @@ export function TopBar() {
             <StatusDot tone={dot} className="absolute right-1.5 top-1.5 ring-2 ring-bg" />
           </MenuTrigger>
           <MenuContent align="end">
-            <MenuLabel>{sync.state === "synced" ? "Synchronized" : sync.state === "ahead" ? `${sync.unpushed} to send` : "Conflicts to review"}</MenuLabel>
-            <MenuItem onSelect={() => void sync.send()} disabled={sync.busy.push}>Send versions</MenuItem>
-            <MenuItem onSelect={() => void sync.receive()} disabled={sync.busy.pull}>Receive versions</MenuItem>
+            <MenuLabel>{sync.state === "conflict" ? "Conflicts to review" : sync.label}</MenuLabel>
+            <MenuItem onSelect={() => void sync.send()} disabled={sync.busy.push || !sync.upstream || sync.ahead === 0}>Send versions</MenuItem>
+            <MenuItem onSelect={() => void sync.receive()} disabled={sync.busy.pull || !sync.upstream}>Receive versions</MenuItem>
             <MenuSeparator />
             <MenuItem onSelect={() => void sync.reload()}>Reload project</MenuItem>
           </MenuContent>

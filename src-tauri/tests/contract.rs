@@ -125,6 +125,7 @@ fn commit() -> CommitInfo {
         message: "m".into(),
         author: author(),
         timestamp: 1,
+        parents: vec![CommitId("def".into())],
     }
 }
 

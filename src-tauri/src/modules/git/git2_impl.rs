@@ -147,6 +147,7 @@ fn commit_info(c: &Commit<'_>) -> CommitInfo {
             email: a.email().unwrap_or("").to_string(),
         },
         timestamp: c.time().seconds(),
+        parents: c.parent_ids().map(|p| CommitId(p.to_string())).collect(),
     }
 }
 
@@ -167,6 +168,51 @@ fn branch_name(repo: &Repository) -> Option<String> {
             .ok()
             .and_then(|r| r.symbolic_target().map(str::to_owned))
             .and_then(|t| t.strip_prefix("refs/heads/").map(str::to_owned)),
+    }
+}
+
+/// `(upstream name, ahead, behind)` of the current branch. Purely local: it
+/// reads the remote-tracking ref, so `behind` is as of the last fetch.
+fn sync_state(repo: &Repository) -> (Option<String>, usize, usize) {
+    let remotes = match repo.remotes() {
+        Ok(r) => r,
+        Err(_) => return (None, 0, 0),
+    };
+    let first = remotes.iter().flatten().next().map(str::to_owned);
+    if first.is_none() {
+        return (None, 0, 0);
+    }
+    let (branch, head) = match (branch_name(repo), head_commit(repo)) {
+        (Some(b), Some(h)) => (b, h),
+        _ => return (None, 0, 0), // detached or no commits yet
+    };
+    // Configured upstream wins; otherwise `origin`, otherwise the first remote.
+    let configured = repo
+        .find_branch(&branch, git2::BranchType::Local)
+        .ok()
+        .and_then(|b| b.upstream().ok())
+        .and_then(|u| u.get().name().map(str::to_owned));
+    let remote_name = if repo.find_remote("origin").is_ok() {
+        "origin".to_string()
+    } else {
+        first.unwrap_or_default()
+    };
+    let tracking_ref = configured
+        .clone()
+        .unwrap_or_else(|| format!("refs/remotes/{remote_name}/{branch}"));
+    match repo
+        .find_reference(&tracking_ref)
+        .ok()
+        .and_then(|r| r.target())
+    {
+        Some(theirs) => {
+            let (ahead, behind) = repo.graph_ahead_behind(head.id(), theirs).unwrap_or((0, 0));
+            let short = tracking_ref
+                .strip_prefix("refs/remotes/")
+                .unwrap_or(&tracking_ref);
+            (Some(short.to_string()), ahead, behind)
+        }
+        None => (None, count_range(repo, head.id(), None), 0),
     }
 }
 
@@ -230,8 +276,12 @@ impl GitBackend for Git2Backend {
             .recurse_untracked_dirs(true)
             .include_ignored(false);
         let statuses = repo.statuses(Some(&mut opts)).map_err(g("status"))?;
+        let (upstream, ahead, behind) = sync_state(&repo);
         let mut out = GitStatus {
             branch: branch_name(&repo),
+            upstream,
+            ahead,
+            behind,
             ..GitStatus::default()
         };
         for entry in statuses.iter() {
@@ -337,6 +387,26 @@ impl GitBackend for Git2Backend {
             }
         }
         Ok(out)
+    }
+
+    fn file_at(&self, commit: &CommitId, path: &ProjectPath) -> MosaicResult<String> {
+        let repo = self.repo("file_at")?;
+        let tree = repo
+            .find_commit(parse_oid("file_at", commit)?)
+            .and_then(|c| c.tree())
+            .map_err(g("file_at"))?;
+        let entry = tree
+            .get_path(path.as_path())
+            .map_err(|_| MosaicError::not_found(path.as_path()))?;
+        let blob = repo
+            .find_blob(entry.id())
+            .map_err(|_| MosaicError::not_found(path.as_path()))?;
+        if blob.content().contains(&0) {
+            return Err(MosaicError::Unsupported {
+                reason: format!("{path} is a binary file"),
+            });
+        }
+        Ok(String::from_utf8_lossy(blob.content()).into_owned())
     }
 
     fn blame(&self, path: &ProjectPath, range: Option<LineRange>) -> MosaicResult<Vec<BlameLine>> {
@@ -1147,6 +1217,96 @@ mod tests {
             2,
             "explicit auth skips the provider"
         );
+    }
+
+    #[test]
+    fn commits_expose_their_parents() {
+        let (dir, git) = init();
+        put(dir.path(), "a.md", "1");
+        let c1 = git.commit("one", &author()).expect("c1");
+        put(dir.path(), "a.md", "2");
+        let c2 = git.commit("two", &author()).expect("c2");
+        assert!(c1.parents.is_empty());
+        assert_eq!(c2.parents, vec![c1.id.clone()]);
+        let log = git.log(10, 0).expect("log");
+        assert_eq!(log[0].parents, vec![c1.id]);
+    }
+
+    #[test]
+    fn file_at_reads_old_content_without_touching_the_tree() {
+        let (dir, git) = init();
+        put(dir.path(), "a.md", "version one");
+        std::fs::write(dir.path().join("blob.bin"), [0u8, 1, 2]).expect("w");
+        let c1 = git.commit("one", &author()).expect("c1");
+        put(dir.path(), "a.md", "version two");
+        git.commit("two", &author()).expect("c2");
+        put(dir.path(), "a.md", "uncommitted");
+        assert_eq!(
+            git.file_at(&c1.id, &pp("a.md")).expect("old"),
+            "version one"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("a.md")).expect("r"),
+            "uncommitted"
+        );
+        assert!(matches!(
+            git.file_at(&c1.id, &pp("nope.md")),
+            Err(MosaicError::NotFound { .. })
+        ));
+        assert!(matches!(
+            git.file_at(&c1.id, &pp("blob.bin")),
+            Err(MosaicError::Unsupported { .. })
+        ));
+        assert!(git.file_at(&CommitId("zzz".into()), &pp("a.md")).is_err());
+    }
+
+    #[test]
+    fn status_reports_upstream_ahead_and_behind() {
+        // no remote: nothing to compare
+        let (dir0, git0) = init();
+        put(dir0.path(), "a.md", "x");
+        git0.commit("c", &author()).expect("c");
+        let s0 = git0.status().expect("s");
+        assert_eq!((s0.upstream.clone(), s0.ahead, s0.behind), (None, 0, 0));
+
+        // remote configured but never pushed: every local commit is ahead
+        let (_remote, dir, git, url) = remote_with_clone();
+        put(dir.path(), "a.md", "one");
+        git.commit("c1", &author()).expect("c1");
+        put(dir.path(), "a.md", "two");
+        git.commit("c2", &author()).expect("c2");
+        let s = git.status().expect("s");
+        assert_eq!((s.upstream.clone(), s.ahead, s.behind), (None, 2, 0));
+
+        git.push("origin", GitAuth::None).expect("push");
+        let s = git.status().expect("s");
+        assert_eq!(
+            (s.upstream.as_deref(), s.ahead, s.behind),
+            (Some("origin/main"), 0, 0)
+        );
+
+        put(dir.path(), "a.md", "three");
+        git.commit("c3", &author()).expect("c3");
+        assert_eq!(git.status().expect("s").ahead, 1);
+
+        // behind: a second clone pushes, the first fetches without merging
+        git.push("origin", GitAuth::None).expect("push c3");
+        let parent = tempfile::tempdir().expect("p");
+        let other_dir = parent.path().join("other");
+        git.clone_repo(&url.to_string_lossy(), &other_dir, GitAuth::None)
+            .expect("clone");
+        let other = Git2Backend::new();
+        other.open_or_init(&other_dir).expect("open");
+        put(&other_dir, "b.md", "from other");
+        other.commit("other", &author()).expect("c");
+        other.push("origin", GitAuth::None).expect("push");
+        let repo = Repository::open(dir.path()).expect("o");
+        repo.find_remote("origin")
+            .expect("remote")
+            .fetch(&["+refs/heads/main:refs/remotes/origin/main"], None, None)
+            .expect("fetch");
+        let s = git.status().expect("s");
+        assert_eq!((s.ahead, s.behind), (0, 1));
     }
 
     #[test]

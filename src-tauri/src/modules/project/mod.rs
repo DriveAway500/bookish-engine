@@ -299,6 +299,12 @@ impl Project {
         blocking(move || g.file_history(&p)).await
     }
 
+    /// Content of a file as stored in a commit (no checkout, nothing on disk).
+    pub async fn file_at(&self, commit: &CommitId, path: &ProjectPath) -> MosaicResult<String> {
+        let (g, c, p) = (self.git.clone(), commit.clone(), path.clone());
+        blocking(move || g.file_at(&c, &p)).await
+    }
+
     /// Line authorship.
     pub async fn blame(
         &self,

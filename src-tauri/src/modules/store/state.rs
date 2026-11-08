@@ -21,9 +21,16 @@ use crate::modules::persist::{PersistCommand, PersistError, PersistErrorKind};
 pub const MAX_LOAD_BYTES: u64 = 5 * 1024 * 1024;
 const WRITE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Whether a path is loaded into the store (`.md` pieces and canvas metadata).
+/// Project-level files (at the project root) that are loaded and editable in
+/// addition to Markdown pieces and canvas metadata.
+pub const PROJECT_FILES: &[&str] = &["book.json"];
+
+/// Whether a path is loaded into the store: `.md` pieces, canvas metadata and
+/// the [`PROJECT_FILES`].
 pub fn is_loadable_path(path: &ProjectPath) -> bool {
-    matches!(path.extension(), Some("md")) || path.is_canvas_metadata()
+    matches!(path.extension(), Some("md"))
+        || path.is_canvas_metadata()
+        || PROJECT_FILES.contains(&path.to_string_lossy().as_ref())
 }
 
 /// How to settle a conflict.

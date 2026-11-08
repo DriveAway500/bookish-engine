@@ -13,9 +13,7 @@ interface ConflictsState {
   activePath: string | null;
   push: (event: Pick<FileConflictEvent, "path" | "kind">) => void;
   setActive: (path: string | null) => void;
-  /** Overwrite the disk version with the editor buffer. */
   resolveKeepMine: (path: string) => Promise<void>;
-  /** Discard the buffer and follow the disk (or accept the external deletion). */
   resolveKeepDisk: (path: string) => Promise<void>;
   dismiss: (path: string) => void;
 }
@@ -25,32 +23,47 @@ export const useConflictsStore = create<ConflictsState>()(
     (set, get) => ({
       conflicts: [],
       activePath: null,
-      push: (e) =>
-        set((s) => ({
-          conflicts: [...s.conflicts.filter((c) => c.path !== e.path), { path: e.path, kind: e.kind, at: Date.now() }],
-          activePath: s.activePath ?? e.path,
-        })),
+      push: (event) => set((state) => ({
+        conflicts: [...state.conflicts.filter((conflict) => conflict.path !== event.path), {
+          path: event.path, kind: event.kind, at: Date.now(),
+        }],
+        activePath: state.activePath ?? event.path,
+      })),
       setActive: (activePath) => set({ activePath }),
-      dismiss: (path) =>
-        set((s) => {
-          const conflicts = s.conflicts.filter((c) => c.path !== path);
-          return { conflicts, activePath: s.activePath === path ? conflicts[0]?.path ?? null : s.activePath };
-        }),
+      dismiss: (path) => set((state) => {
+        const conflicts = state.conflicts.filter((conflict) => conflict.path !== path);
+        return { conflicts, activePath: state.activePath === path ? conflicts[0]?.path ?? null : state.activePath };
+      }),
+
       resolveKeepMine: async (path) => {
         try {
-          const ed = useEditorStore.getState();
-          const content = ed.buffers[tabIdOf("current", path)];
-          if (content !== undefined) await fileApi.write(path, content);
+          const editor = useEditorStore.getState();
+          const tabId = tabIdOf("current", path);
+          if (editor.buffers[tabId] !== undefined) await editor.flush(tabId);
+          // file_write cannot resolve a conflict: this command atomically selects the buffer
+          // held by the backend and schedules it for persistence.
+          await fileApi.resolveConflict(path, "keep_mine");
           get().dismiss(path);
-        } catch (e) { useNoticesStore.getState().report(e, "conflict"); }
+        } catch (error) {
+          useNoticesStore.getState().report(error, "conflict");
+          throw error;
+        }
       },
+
       resolveKeepDisk: async (path) => {
         try {
-          const c = get().conflicts.find((x) => x.path === path);
-          if (c?.kind === "DeletedExternally") await useEditorStore.getState().closeByPath(path);
-          else await useEditorStore.getState().reloadFromDisk(path);
+          const conflict = get().conflicts.find((entry) => entry.path === path);
+          await fileApi.resolveConflict(path, "take_theirs");
+          if (conflict?.kind === "DeletedExternally") {
+            useEditorStore.getState().discardPaths(path);
+          } else {
+            await useEditorStore.getState().reloadFromDisk(path);
+          }
           get().dismiss(path);
-        } catch (e) { useNoticesStore.getState().report(e, "conflict"); }
+        } catch (error) {
+          useNoticesStore.getState().report(error, "conflict");
+          throw error;
+        }
       },
     }),
     { name: "conflicts" },

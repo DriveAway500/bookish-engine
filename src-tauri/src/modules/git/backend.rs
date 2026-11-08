@@ -34,6 +34,8 @@ pub struct CommitInfo {
     pub author: Author,
     /// Unix timestamp in seconds.
     pub timestamp: i64,
+    /// Parent commits (empty for the root commit, two for a merge).
+    pub parents: Vec<CommitId>,
 }
 
 /// Working-tree status relative to HEAD.
@@ -41,6 +43,14 @@ pub struct CommitInfo {
 pub struct GitStatus {
     /// Current branch (`None` when detached).
     pub branch: Option<String>,
+    /// Remote-tracking branch of the current branch, e.g. `origin/main`
+    /// (`None` when nothing was ever pushed or there is no remote).
+    pub upstream: Option<String>,
+    /// Local commits not yet on the remote. Without a remote this is 0; with a
+    /// remote that has never received the branch it is every local commit.
+    pub ahead: usize,
+    /// Remote commits not yet merged locally, as of the last fetch/pull.
+    pub behind: usize,
     /// Modified tracked files.
     pub modified: Vec<ProjectPath>,
     /// Newly staged files.
@@ -176,6 +186,8 @@ pub trait GitBackend: Send + Sync {
     fn diff(&self, from: &CommitId, to: &CommitId) -> MosaicResult<DiffResult>;
     /// Commits that touched `path`.
     fn file_history(&self, path: &ProjectPath) -> MosaicResult<Vec<CommitInfo>>;
+    /// Content of `path` as stored in `commit` (read-only; no checkout).
+    fn file_at(&self, commit: &CommitId, path: &ProjectPath) -> MosaicResult<String>;
     /// Line authorship at HEAD.
     fn blame(&self, path: &ProjectPath, range: Option<LineRange>) -> MosaicResult<Vec<BlameLine>>;
     /// Exports a commit's tree into `dest` without touching the main repo.

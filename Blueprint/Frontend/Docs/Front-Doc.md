@@ -1,280 +1,886 @@
-# MosaicPlus Frontend Documentation
+# MosaicPlus Frontend — Technical Documentation
 
-## 1. Purpose and Scope
+> React 18 + TypeScript + Vite frontend for **MosaicPlus**, a Tauri desktop writing tool where authors assemble books as visual puzzles.
 
-This document describes the frontend as it is implemented in this repository. It covers the React application, its state and component boundaries, user workflows, persistence, Tauri integration, development commands, and known implementation limits.
+---
 
-The frontend is a desktop-oriented React application. It runs inside a Tauri WebView for normal desktop use, while Vite provides the development server and production asset bundle. Rust owns filesystem, Git, canvas metadata, and export operations; the frontend owns presentation, interaction state, editor buffers, and coordination of user workflows.
+## Table of contents
 
-This document describes shipped code, not every behavior proposed in [UI Detail](../UI%20Detail.md). Where that design document describes a feature not present in the implementation, the current limitation is called out below.
+1. [Overview](#1-overview)
+2. [Getting started](#2-getting-started)
+3. [Tech stack](#3-tech-stack)
+4. [Project structure](#4-project-structure)
+5. [Architecture and layer rules](#5-architecture-and-layer-rules)
+6. [Application lifecycle](#6-application-lifecycle)
+7. [State stores](#7-state-stores)
+8. [Backend integration](#8-backend-integration)
+9. [Hooks reference](#9-hooks-reference)
+10. [UI layers and shared components](#10-ui-layers-and-shared-components)
+11. [Domains](#11-domains)
+12. [Cross-cutting behaviors](#12-cross-cutting-behaviors)
+13. [Design system](#13-design-system)
+14. [Persistence reference](#14-persistence-reference)
+15. [Error handling](#15-error-handling)
+16. [Known limitations and backend gaps](#16-known-limitations-and-backend-gaps)
+17. [Extending the app](#17-extending-the-app)
+18. [Testing and verification checklist](#18-testing-and-verification-checklist)
+19. [Glossary](#19-glossary)
 
-## 2. Technology Stack
+---
 
-- React 18 and TypeScript for the UI and application logic.
-- Vite 5 for development and asset bundling.
-- Zustand for application state, with persistence and Redux DevTools middleware where useful.
-- Tauri 2 JavaScript APIs for invoking Rust commands, listening to backend events, and accessing native plugins.
-- Tailwind CSS plus CSS variables for styling and light/dark themes.
-- Radix UI primitives for menus, dialogs, switches, and context menus.
-- CodeMirror 6 for Markdown editing; `react-resizable-panels` for adjustable panes.
-- `@dnd-kit` for sortable/reorderable UI, Lucide React for icons, Zod for persisted-data validation, and Sonner for transient notifications.
+## 1. Overview
 
-## 3. Source Map
+MosaicPlus organizes an author's work into **three domains**, always viewed through the same persistent chrome:
 
-| Path | Responsibility |
-|---|---|
-| `src/main.tsx` | Browser/WebView entry point; imports global CSS and renders the React app. |
-| `src/app/` | Composition root: providers, backend event bridge, startup bootstrap, and persistent application layout. |
-| `src/domains/book/` | Reading order, assembled manuscript, preview controls, and export UI. |
-| `src/domains/structure/` | Project folder tree and interactive canvas, including pieces and connections. |
-| `src/domains/versions/` | Git history, commit detail and diff, version creation, restore, and synchronization controls. |
-| `src/shared/editor/` | Global Markdown editor and rendered preview. |
-| `src/shared/layout/` | Shared navigation, top bar, tabs, dialogs, project/file pickers, conflict UI, and error banner. |
-| `src/shared/search/` | Global search palette. |
-| `src/shared/settings/` | Application settings dialog. |
-| `src/shared/ui/` | Reusable visual primitives and Radix wrappers. |
-| `src/hooks/` | Cross-store workflows and reusable interaction orchestration. |
-| `src/state/` | Zustand stores, shared types, and project lifecycle coordination. |
-| `src/backend/` | Typed frontend boundary to Tauri commands, events, DTOs, and normalized errors. |
-| `src/platform/` | Native dialog and opener plugin wrappers. |
-| `src/lib/` | General utilities for paths, Markdown rendering, diffs, time, words, and class names. |
-| `src/index.css` | Global styles, theme tokens, font imports, and editor/canvas styling. |
-
-## 4. Architecture and Import Boundaries
-
-The application follows a layered dependency model. Lower-level layers do not depend on higher-level components; domain and shared UI code should use hooks and stores instead of calling the backend bridge directly.
-
-```mermaid
-flowchart TD
-	Entry[main.tsx] --> App[app composition]
-	App --> UI[domains and shared UI]
-	UI --> Hooks[workflow hooks]
-	UI --> State[Zustand stores]
-	Hooks --> State
-	State --> Backend[typed Tauri bridge]
-	State --> Platform[native platform wrappers]
-	State --> Lib[shared utilities]
-	UI --> Lib
-	Platform --> Tauri[Tauri plugins]
-	Backend --> TauriAPI[Tauri core API]
-	TauriAPI --> Rust[Rust commands and events]
-```
-
-The practical layer rules are:
-
-1. `src/backend/` contains only the typed Tauri bridge and its contract types.
-2. `src/state/` owns shared client state and may call `src/backend/`, `src/platform/`, and `src/lib/`.
-3. `src/hooks/` coordinates stores and backend-facing workflows for components.
-4. `src/domains/` and most of `src/shared/` render UI and use hooks/stores; they must not import `@/backend` or `@tauri-apps/*` directly.
-5. `src/shared/ui/` contains low-level visual primitives and must not depend on domain components.
-6. `src/app/` assembles the application and may import domains, shared UI, state, backend, and platform code.
-
-These rules are encoded in `eslint.config.js` with `eslint-plugin-boundaries` and a restricted-import rule. Backend types are re-exported through `src/state/types.ts` for UI use.
-
-## 5. Runtime Composition and Startup
-
-The runtime composition is deliberately small:
-
-1. `src/main.tsx` imports `src/index.css`, imports the state registry so lifecycle registrations are evaluated, then renders `<App />` into the HTML element with ID `root`.
-2. `App` composes `Providers`, `EventsBridge`, and `Bootstrap`.
-3. `Providers` applies the configured theme to the document root and mounts the Sonner toaster.
-4. `EventsBridge` subscribes once to backend events and routes them into the relevant stores. It renders no UI.
-5. `Bootstrap` attempts to reopen the last project path from persisted UI preferences. While that request is pending it shows a compact boot screen. On failure it clears the remembered path and displays the project picker with an error message. With no remembered project it proceeds to the picker.
-6. When a project is open, `AppLayout` renders the persistent shell and selected domain. When there is no project, `ProjectPicker` offers open, create, and clone flows.
-
-Opening a project also loads project data through the project store. Book configuration is loaded when project information changes. The Structure domain restores its previously selected folder after the project tree becomes available.
-
-## 6. Persistent Application Layout
-
-`AppLayout` keeps navigation and file editing independent from the selected domain:
-
-- **Domain rail:** fixed 76 px navigation for Versions, Structure, and Book. The selected domain is stored in `uiConfigStore`.
-- **Top bar:** project menu, global search, keyboard-shortcut reference, synchronization menu/status, author avatar, settings, and other project actions.
-- **Tab strip:** tabs are global to the application, not owned by an individual domain.
-- **Domain content:** one of `VersionsDomain`, `StructureDomain`, or `BookDomain` is selected by persisted UI configuration.
-- **Global editor:** shown beside the selected domain when the editor is visible and an active tab exists. The divider can resize the editor. Focus mode allows the editor to occupy the content region by itself.
-
-The domain's own panes use `react-resizable-panels`; `usePanelSizes` stores their layout percentages. The global editor width is stored in pixels and translated to a percentage based on the available width.
-
-## 7. State Ownership and Persistence
-
-| Store | Owns | Persistence and notable behavior |
+|Domain|Purpose|Main surface|
 |---|---|---|
-| `projectStore` | Open project information, file tree, Git status, pending-write count, author, loading state. | Project data is backend-owned. Actions open/create/clone/close projects, refresh the tree/status, and perform file operations. Uncommitted count is derived from Git status. |
-| `editorStore` | Tabs, per-tab buffers, last saved content, and save status. | In-memory only. Each current-project file is loaded on first open. Editable buffers autosave after 300 ms; save confirmation is driven by `file:saved`. Parallel-version tabs are read-only. |
-| `structureStore` | Selected folder, canvas DTO, dirty/loading flags, selection, tool, and file excerpts. | Persists selected folder in local storage. Canvas layout and view state are saved through the backend per folder. Canvas changes debounce for 500 ms and use a single-flight flush. |
-| `versionsStore` | Commit log, selection/comparison, diff, file history, stats, filters, and busy flags. | Backend/Git is authoritative. History is paged in batches of 50; the local `unpushed` value counts commits created in this app since a successful push and is not an authoritative remote-ahead count. |
-| `bookStore` | Reading order, draft order, manuscript options, loaded document text, and export state. | Project-local `book.json`; writes are debounced by 400 ms and serialized. Document content is read from project files and updated from editor buffers. |
-| `uiConfigStore` | Active domain, theme, editor visibility/size, pane layouts, author settings, last project path, piece colors, and connection styles. | Stored in local storage and validated with Zod while merging persisted state. |
-| `conflictsStore` | Outstanding local-versus-external file conflicts and active conflict path. | In-memory; populated from backend events and resolved through the conflict UI. |
-| `noticesStore` | Persistent inline error banner and error routing. | In-memory. Conflicts go to conflict handling; selected backend errors become banners; other errors become toasts. |
+|**Structure**|Arrange the pieces (files) of a folder on a free-form canvas|Folder tree + canvas|
+|**Versions**|Browse history, inspect diffs, create versions, sync|Commit tree + commit detail|
+|**Book**|Define the reading order and preview/export the manuscript|Reading order + manuscript|
 
-`state/lifecycle.ts` is a small callback registry that avoids circular imports between stores. Before project close, editor buffers, canvas metadata, and book configuration are flushed. After close, project-scoped stores are reset.
+A **global editor** (CodeMirror 6, Markdown) opens beside whichever domain is active. Tabs and the editor are orthogonal to the domain: switching domains never closes a tab.
 
-## 8. Backend and Platform Integration
+The frontend talks to the Rust backend exclusively through the typed bridge in `src/backend/` (not part of this documentation's scope and **never modified**). The frontend does not implement any backend behavior.
 
-### Typed command bridge
+### Key design principles
 
-`src/backend/commands.ts` groups the Rust IPC surface into project, file, canvas, Git, and export APIs. `invokeBackend` in `src/backend/invoke.ts` wraps Tauri's `invoke` and normalizes serialized Rust errors into `MosaicBackendError`. Shared DTOs and event contracts live in `src/backend/types.ts`.
+- **One owner per piece of data.** Each datum lives in exactly one store; other stores read it with `getState()`.
+- **Viewers are read-only.** Canvas, commit tree, diff and manuscript never allow inline text editing. Only the editor edits file content.
+- **Autosave, manual commit.** File and canvas edits are saved automatically with debounce; versions (commits) are created only from the _Create version_ modal.
+- **Strict layering.** UI components cannot reach the backend; an ESLint rule enforces it.
 
-The bridge is the source of truth for frontend command names and argument shapes. Tauri maps JavaScript camelCase command arguments to Rust snake_case parameters. Nested export options retain the backend DTO's field names.
+---
 
-### Backend events
+## 2. Getting started
 
-`src/backend/events.ts` exposes six event channels:
+### Requirements
 
-| Event | Frontend reaction |
-|---|---|
-| `file:saved` | Marks the matching editor buffer as persisted. |
-| `file:external-change` | Reloads a clean open buffer or leaves a dirty buffer for conflict handling, then refreshes the tree. |
-| `file:conflict` | Adds a conflict and displays a warning. |
-| `project:dirty-changed` | Updates the pending/in-flight write count. |
-| `project:uncommitted-changed` | Refreshes Git status and checks whether the visible commit log needs reloading. |
-| `project:tree-changed` | Refreshes the project tree. |
+- Node.js 18+ and npm
+- A Tauri shell (Rust) that loads the Vite dev server and registers the commands/events used by `src/backend/`
 
-The subscription belongs only in `EventsBridge`; components and stores consume resulting state rather than creating duplicate event listeners. Listener registration is asynchronous and cleaned up on unmount. In a plain browser preview the Tauri event API may be unavailable; the bridge catches subscription failure so the UI can still mount, but native backend operations will not work there.
-
-### Native platform wrappers
-
-`src/platform/dialog.ts` wraps native directory and save dialogs. `src/platform/opener.ts` wraps opening a path and revealing an item in the system file manager. Keeping these calls behind platform wrappers prevents direct plugin dependencies from spreading through UI components.
-
-The Tauri host must include and register the corresponding Rust plugins and grant the required capability permissions. Frontend npm dependencies alone are not sufficient to make native plugin calls available.
-
-## 9. Cross-Cutting Workflows
-
-### Opening a file
-
-Components use `useOpenFile`. It asks `editorStore` to open or activate a tab, makes the editor visible, and dispatches `mosaic:focus-editor` so CodeMirror can take focus. The editor store reads file content only when the tab is first created. Most file-opening surfaces follow this same behavior, including the folder tree, canvas pieces, book manuscript, and version details.
-
-### Editing and saving
-
-`EditorBody` uses CodeMirror 6. A buffer change updates the editor store and patches any already-loaded Structure excerpt and Book document. A 300 ms timer schedules the backend write. Save state moves through clean, pending, saving, and error; a successful `invoke` alone does not mark the UI clean. The backend `file:saved` event confirms persistence. Tab close, project close, and the window `beforeunload` event request flushes.
-
-### External changes and conflicts
-
-For a clean open buffer, an external modification reloads from disk; an external deletion closes the tab. A dirty buffer is not overwritten. Conflict events feed the conflict store and modal, where the user can keep the local content, keep disk content, or defer the decision.
-
-### Closing a project
-
-The project close workflow invokes registered pre-close callbacks, flushes the backend project writes, closes the backend project, invokes post-close resets, clears the remembered project path, and resets project state. The callback registry keeps stores independent rather than importing one another in a cycle.
-
-### Creating a version
-
-`useCommitFlow` derives changed-file rows from Git status and flushes editor buffers, canvas metadata, and backend writes before asking the versions store to create a commit. The backend commit API accepts a message and author, not a selected file list; therefore the changed-file checklist is informational and its selection controls are disabled. After a successful commit, the frontend reloads history and Git status.
-
-## 10. Domain Features
-
-### 10.1 Structure
-
-`StructureDomain` combines `FolderTree` and `Canvas` in a resizable horizontal split.
-
-**Folder tree**
-
-- Displays the project tree and supports filtering, folder selection, file opening, and file/folder operations.
-- File operations are coordinated through `useFileOps` so open tabs and canvas state can be updated with rename, move, and delete operations.
-- Folders are inferred from the backend's tree entries. The backend does not expose a standalone directory-creation command; the frontend represents a new folder by creating a placeholder Markdown file inside it.
-
-**Canvas**
-
-- Displays the selected folder's Markdown files as movable/resizable pieces, with content excerpts rather than editable file text.
-- Supports selection, drag/drop of files from the tree, pan/zoom, fit-to-view behavior, and a conditional mini-map.
-- Connections between pieces have editable labels. Piece color and connection display style are UI preferences because the backend canvas DTO does not contain those fields.
-- Missing direct-child Markdown files can receive virtual default layouts on load; those layouts become backend metadata when the canvas is edited and saved.
-- Canvas geometry, connections, and view state are saved by folder. Piece color and connection style preferences are local UI configuration.
-
-Text editing remains in the global editor; the canvas is a visual organization surface.
-
-### 10.2 Versions
-
-`VersionsDomain` combines a history list/tree, commit detail, a bottom action bar, and a create-version dialog.
-
-- History loads in pages of 50. The UI virtualizes visible commit rows and prefetches selected summary statistics.
-- Selecting a commit loads its diff; two selected commits can be compared. The UI also supports comparing a commit with the current project state.
-- Commit detail presents text, canvas, and file-oriented information and can navigate to a file's history or open a historical checkout as a parallel, read-only view.
-- The action bar provides version creation, commit-message/hash search, and send/receive operations.
-- Restore and sync results are reported with notices; a pull that creates conflicts is surfaced to the user.
-
-**Current history constraints:** the UI is a linear commit list, not a branch/merge graph. The backend DTO does not expose parent lists or ahead/behind counts, so the UI uses the next older log entry for the usual commit diff and tracks a local unpushed counter. There are no branch creation, merge, or rebase controls. Period and canvas-specific filters described in [UI Detail](../UI%20Detail.md) are not implemented.
-
-### 10.3 Book
-
-`BookDomain` combines a reading-order pane, a read-only manuscript, an action bar, and an export modal.
-
-- Markdown files can be added from the project tree, removed from the book without deleting the project file, and reordered by drag-and-drop.
-- The explicit Order Files mode edits a draft order and supports saving or cancelling that draft.
-- The manuscript assembles loaded file contents in reading order. Its options include table of contents, chapter numbering, reading view, and origin labels. Selecting a manuscript section opens its source file in the global editor.
-- The reading order and export options are stored in project-local `book.json`, validated with Zod. Missing or invalid configuration starts with an empty reading order; invalid JSON displays a warning.
-- Export supports Markdown and DOCX through backend commands and requests a destination using the native save dialog. Export warnings are summarized in a toast.
-
-The manuscript is a viewer; source text is edited in the global editor.
-
-## 11. Search, Settings, Errors, and Shortcuts
-
-### Global search
-
-`SearchPalette` is focused with `Cmd/Ctrl+K`. It searches project file paths, already-loaded commit messages and short hashes, and two quick settings actions. Selecting a file opens it; selecting a commit switches to Versions and selects it. Search does not currently index manuscript excerpts or arbitrary settings fields, despite the broader search description in [UI Detail](../UI%20Detail.md).
-
-### Settings and theme
-
-The settings dialog manages author identity, advanced mode, and theme. Theme supports light, dark, and system preference. `Providers` applies the choice to the `dark` class on the document root and observes operating-system theme changes while system mode is selected.
-
-### Error presentation
-
-`useNoticesStore.report` is the central frontend error funnel. Conflict errors are sent to conflict handling; selected error codes (including I/O, invalid path, Git, export, and authentication errors) become an inline banner; remaining failures become toasts. Some components also use success/warning toasts for completed operations.
-
-### Visible shortcuts
-
-- `Cmd/Ctrl+K`: focus global search.
-- Middle-click a tab: close the tab.
-- Double-click an empty canvas area: create a piece/file.
-- `Cmd/Ctrl+click` canvas pieces: multi-select.
-- `Ctrl+wheel`: zoom the canvas.
-- `Cmd/Ctrl+click` commits: compare versions.
-
-The top-bar shortcut menu is the in-app reference for these interactions. Do not assume shortcuts described only in [UI Detail](../UI%20Detail.md) are implemented.
-
-## 12. Styling and Component Conventions
-
-- Global design tokens are CSS variables in `src/index.css`; Tailwind maps semantic names such as `bg`, `fg`, `accent`, `border`, and `canvas` to those variables.
-- The light theme is the default. The dark theme overrides the same token set under `.dark`.
-- Inter is the interface sans-serif, Lora is used for reading/editorial text, and JetBrains Mono is used for code-like details.
-- Shared button, dialog, menu, switch, and miscellaneous primitives live in `src/shared/ui/`; prefer those wrappers for consistent behavior and styling.
-- Use Lucide icons for action controls and provide accessible labels/titles for icon-only buttons. Existing components use semantic elements and ARIA attributes where the interaction benefits from them.
-- Keep domain-specific state in the owning store and domain rendering in its domain folder. Put cross-store procedures in a hook rather than duplicating orchestration in components.
-- Do not add direct Tauri imports to `domains/` or `shared/`; add a backend API method, platform wrapper, store action, or hook at the appropriate boundary.
-
-## 13. Development and Build Commands
-
-From the repository root:
+### Scripts
 
 ```bash
 npm install
-npm run dev
+npm run dev         # Vite dev server on http://localhost:1420 (strict port)
+npm run typecheck   # tsc --noEmit
+npm run lint        # eslint src (includes the layer-boundary rules)
+npm run build       # tsc --noEmit && vite build
+npm run preview     # preview the production build
+```
+
+### Tauri plugins required
+
+Outside the bridge the app uses two Tauri plugins, wrapped in `src/platform/`:
+
+|Plugin|Used for|Wrapper|
+|---|---|---|
+|`@tauri-apps/plugin-dialog`|Folder chooser (open/create/clone project), "Save as" for exports|`platform/dialog.ts`|
+|`@tauri-apps/plugin-opener`|Open a file in the external editor, reveal in the file manager|`platform/opener.ts`|
+
+Register both in the Rust shell and allow them in the Tauri capabilities file.
+
+> **Running in a plain browser** (without Tauri) the bridge calls fail, `EventsBridge` silently skips subscriptions, and `Bootstrap` falls through to the Project Picker. The UI is only fully functional inside the Tauri shell.
+
+---
+
+## 3. Tech stack
+
+|Concern|Library|
+|---|---|
+|Framework|React 18, TypeScript 5.6 (strict), Vite 5|
+|State|Zustand 4 (`devtools`, `persist`)|
+|UI primitives|Radix UI (`dropdown-menu`, `context-menu`, `dialog`, `switch`) + Tailwind CSS 3|
+|Resizable layout|`react-resizable-panels` 2.x|
+|Drag and drop|`@dnd-kit/core`, `sortable`, `utilities`|
+|Editor|CodeMirror 6 (`state`, `view`, `commands`, `language`, `lang-markdown`, `@lezer/highlight`)|
+|Validation|`zod` (persisted UI config, `book.json`)|
+|Toasts|`sonner`|
+|Icons|`lucide-react`|
+|Fonts|`@fontsource-variable/inter`, `lora`, `jetbrains-mono` (bundled, works offline)|
+|Utilities|`clsx`, `tailwind-merge`|
+|Lint|ESLint 9, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-boundaries`|
+
+Explicitly **not** used: React Router, TanStack Query, Redux.
+
+---
+
+## 4. Project structure
+
+```
+src/
+├─ main.tsx                  Entry point (mounts <App/>, imports the store barrel)
+├─ index.css                 Tailwind layers, CSS design tokens (light/dark), utility classes
+│
+├─ app/                      Composition root
+│  ├─ App.tsx                Providers → EventsBridge → Bootstrap
+│  ├─ Providers.tsx          Theme class management + <Toaster/>
+│  ├─ EventsBridge.tsx       The ONLY subscriber to backend events
+│  ├─ Bootstrap.tsx          Restores last project or shows the picker
+│  └─ AppLayout.tsx          Sidebar + TopBar + TabsBar + domain area + editor panel
+│
+├─ backend/                  L0 — typed Tauri bridge (existing, untouched)
+│  ├─ commands.ts  events.ts  errors.ts  invoke.ts  types.ts  index.ts
+│
+├─ platform/                 Thin wrappers over Tauri plugins (dialog, opener)
+├─ lib/                      Pure helpers (paths, words, time, diff parser, markdown renderer, utils)
+│
+├─ state/                    L1 — Zustand stores
+│  ├─ project.ts  editor.ts  structure.ts  versions.ts  book.ts
+│  ├─ uiConfig.ts conflicts.ts notices.ts  lifecycle.ts types.ts  index.ts
+│
+├─ hooks/                    L2 — domain hooks (orchestrate stores + backend)
+│
+├─ shared/                   L3/L4 — components used by several domains
+│  ├─ layout/    DomainSidebar, TopBar, TabsBar, FilePicker, ProjectPicker,
+│  │             CloneDialog, ErrorBanner, ConflictModal
+│  ├─ editor/    EditorPanel, EditorBody, MarkdownPreview
+│  ├─ search/    SearchPalette
+│  ├─ settings/  SettingsModal
+│  └─ ui/        button, dialog, menu, switch, misc (L4 primitives)
+│
+└─ domains/                  L3 — feature components
+   ├─ structure/ StructureDomain, FolderTree, Canvas, Piece, Connection, CanvasToolbar, geometry
+   ├─ versions/  VersionsDomain, CommitTree, CommitNode, CommitDetail, DiffView,
+   │             CreateVersionModal, VersionsActionBar
+   └─ book/      BookDomain, BookActionBar, ReadingOrder, Manuscript, ExportModal
+```
+
+Path alias: `@/*` → `src/*` (configured in `tsconfig.json` and `vite.config.ts`).
+
+---
+
+## 5. Architecture and layer rules
+
+### 5.1 Layers
+
+```
+L4  shared/ui/*                   UI primitives (Radix/Tailwind) — no domain imports
+L3  domains/*, shared/*           Feature components — may use L1, L2, L4
+L2  hooks/*                       Orchestrate several stores + call the backend
+L1  state/*, platform/*           Stores call the backend; EventsBridge is the only event subscriber
+L0  backend/*                     Typed Tauri bridge (existing)
+    app/*                         Composition root (may use everything)
+```
+
+### 5.2 Rules
+
+1. **L3 components never import from `@/backend` (or `@tauri-apps/*`).** They call hooks (L2) or store actions (L1).
+2. **L2 hooks** orchestrate multi-store operations and may call the backend.
+3. **L1 stores** call the backend and expose typed actions.
+4. **Only `EventsBridge` subscribes to backend events.**
+5. **Every datum has exactly one owning store.** Others use `useXStore.getState()`.
+6. **Backend types** reach L3 through `@/state`, which re-exports them (`export type * from "@/backend/types"`).
+
+### 5.3 Enforcement
+
+`eslint.config.js` uses two complementary mechanisms:
+
+- **`boundaries/element-types`** (`eslint-plugin-boundaries`) with `default: "disallow"` and an explicit allow-list per element type:
+    
+    |From|May import|
+    |---|---|
+    |`backend`|backend|
+    |`platform`|platform, lib|
+    |`lib`|lib|
+    |`state`|state, backend, platform, lib|
+    |`hooks`|hooks, state, backend, platform, lib|
+    |`ui`|ui, lib|
+    |`shared`|shared, ui, state, hooks, platform, lib|
+    |`domains`|domains, shared, ui, state, hooks, lib, platform|
+    |`app`|everything|
+    |`entry` (`main.tsx`)|app, state, lib|
+    
+- **`no-restricted-imports`** on `domains/**` and `shared/**`, blocking `@/backend`, `**/backend/*` and `@tauri-apps/*`. This works even if the import resolver cannot resolve aliases.
+    
+
+Quick check that the rule works: add `import { fileApi } from "@/backend"` to any file in `src/domains/` and run `npm run lint` — it must fail.
+
+### 5.4 Avoiding circular store dependencies
+
+The store graph is intentionally acyclic:
+
+```
+conflicts → editor → structure, book, uiConfig, notices
+project   → uiConfig, notices, lifecycle
+versions  → notices, lifecycle           (does not import project)
+```
+
+- Project close is coordinated through `state/lifecycle.ts` (`onBeforeProjectClose` / `onProjectClosed`). Each store registers its own flush/reset callbacks; `projectStore.close()` just runs them.
+- `versionsStore` does not read the project author. The `useCommitFlow` hook passes the author in.
+- `notices` exposes `registerConflictSink` so it can route `CONFLICT` errors to `conflictsStore` without importing it.
+
+> **Pitfall:** Zustand runs the initializer immediately inside `create(...)`. Never reference the store's own `useXStore` constant inside its initializer (it is still in the temporal dead zone). Use a module-level variable instead (see `flushPersistFn` in `state/book.ts`).
+
+---
+
+## 6. Application lifecycle
+
+### 6.1 Mount order (`app/App.tsx`)
+
+```tsx
+<Providers>          // theme + toaster
+  <EventsBridge />   // backend event subscription (renders null)
+  <Bootstrap />      // restore project or show picker
+</Providers>
+```
+
+### 6.2 Bootstrap sequence (`app/Bootstrap.tsx`)
+
+1. `Providers` mounts (theme class on `<html>`, `Toaster`).
+2. `EventsBridge` mounts and subscribes.
+3. Persisted `uiConfig` is already hydrated from `localStorage` (validated by zod).
+4. If `lastProjectPath` exists → `projectStore.open(path)`. On failure the path is cleared, an error line is shown on the picker, and flow continues at step 6.
+5. On success, `bookStore.load()` runs (triggered by `info.path`), and — if the persisted domain is Structure — `StructureDomain` restores the persisted `selectedFolder` canvas once the tree is available.
+6. No project (or open failed) → `ProjectPicker` (Open / Create / Clone). **The rest of the app is not mounted.**
+7. Once `projectStore.info` is non-null → `AppLayout` renders with the persisted domain.
+
+While booting, a centered logo is shown (no full-page spinner).
+
+### 6.3 Closing a project
+
+`projectStore.close()`:
+
+1. `runBeforeClose()` — editor flushes all buffers, structure flushes the canvas, book flushes a pending `book.json` write.
+2. `projectApi.flush()` then `projectApi.close()`.
+3. `runClosed()` — every store resets its project-bound state; the editor panel is hidden.
+4. `lastProjectPath` is cleared; `info` becomes `null` → the picker is shown.
+
+The editor also flushes on `beforeunload`.
+
+---
+
+## 7. State stores
+
+All stores are Zustand, wrapped in `devtools`. They are exported from `state/index.ts` as `useXStore` hooks (use `useXStore.getState()` outside React).
+
+### 7.1 `projectStore` (`state/project.ts`) — persisted: none
+
+**State**
+
+|Field|Type|Notes|
+|---|---|---|
+|`info`|`ProjectInfo \| null`|`null` → picker is shown|
+|`tree`|`DirEntryDto[]`|Flat listing from the backend|
+|`gitStatus`|`GitStatus \| null`|Source of truth for "unversioned"|
+|`dirty`|`number`|Pending + in-flight backend writes|
+|`author`|`Author \| null`|See below|
+|`loading`|`boolean`|Open/create/clone in progress|
+
+**Derived:** `selectUncommittedCount(state)` = modified + added + deleted + untracked. It is **never stored**.
+
+**Actions**
+
+|Action|Behavior|
+|---|---|
+|`open(path)` / `create(path)`|Adopts the returned `ProjectInfo`, stores `lastProjectPath`, refreshes git status, resolves the author|
+|`clone(url, dest)`|`gitApi.clone` then open `dest`|
+|`close()`|See [6.3](#63-closing-a-project)|
+|`refreshTree()` / `refreshGitStatus()`|Re-fetch from the backend|
+|`flush()`|`projectApi.flush()`|
+|`setAuthor(a)`|Updates state and persists to `uiConfig.settings`|
+|`createFile`, `createFolder`, `renamePath`, `deletePath`|File operations; each refreshes the tree|
+|`onTreeChanged()`, `onUncommittedChanged(count)`, `onDirtyChanged(count)`|Event handlers called by `EventsBridge`|
+
+**Author resolution** (the bridge exposes no `git config`): Settings author if both name and email are set; otherwise the author of the latest commit (`gitApi.log(1, 0)`); otherwise `null` (the commit modal then warns).
+
+### 7.2 `editorStore` (`state/editor.ts`)
+
+**Tab**
+
+```ts
+interface Tab {
+  id: string;            // `${kind}:${path}`
+  path: string;
+  kind: "current" | "parallel";
+  label: string;
+  readOnly: boolean;
+  pinned?: boolean;
+  hash?: string;         // short commit hash (parallel versions)
+  currentPath?: string;  // present-day path of a parallel file
+}
+```
+
+**State:** `tabs`, `activeTabId`, `buffers[tabId]`, `savedContent[tabId]`, `saveState[tabId]` (`"clean" | "pending" | "saving" | "error"`). `saveState` is **per tab** (an extension of the original single value).
+
+**Autosave state machine**
+
+```
+clean ──setBuffer──▶ pending ──(300 ms)──▶ saving ──file:saved──▶ clean
+                         │                     │
+                         └── content equals saved ──▶ clean      └── write fails ──▶ error
+```
+
+- `setBuffer` also patches live previews in `structureStore` (piece excerpt) and `bookStore` (manuscript doc).
+- "Saved" is displayed **only after** `file:saved` (`onFileSaved`); `fileApi.write` resolving moves the tab to `saving`, not `clean`.
+- `flush(tabId)` is called on tab close, project close, and `beforeunload`.
+
+**Actions**
+
+|Action|Behavior|
+|---|---|
+|`open(path, opts?)`|Reads the file if not already open, adds the tab, activates it, shows the editor panel. `opts`: `kind`, `label`, `readOnly`, `hash`, `currentPath`|
+|`close(id)`|Flushes, removes the tab, activates a neighbor. Closing the **last** tab hides the panel|
+|`closeOthers`, `closeAll`, `closeByPath`|Respect `pinned` where applicable|
+|`activate(id)`, `togglePin(id)`, `reorder(from, to)`|Tab management|
+|`setBuffer`, `flush`, `flushAll`|Editing / saving|
+|`reloadFromDisk(path)`|Replaces the buffer with disk content (clean state)|
+|`returnToPresent(id)`|Closes a parallel tab and opens its `currentPath`|
+|`onFileSaved(path)`|Marks the in-flight content as saved if the buffer still equals it|
+|`onExternalChange(path, kind)`|Clean tabs follow disk (or close on `Removed`); dirty tabs are left to the conflict flow|
+
+### 7.3 `structureStore` (`state/structure.ts`) — persists `selectedFolder` only
+
+**State:** `selectedFolder`, `canvas` (`CanvasMeta \| null`), `canvasDirty`, `canvasLoading`, `selection` (piece paths), `tool` (`"select" \| "hand"`), `excerpts[path]` (`{ title, excerpt, words }`).
+
+**Actions**
+
+|Action|Behavior|
+|---|---|
+|`selectFolder(folder, files?)`|**Awaits `flush()` first** so no edits are lost, then loads the canvas|
+|`reloadCanvas()`|Flush then reload the current folder|
+|`updatePiece`, `addPiece`, `removePiece`|Mutate pieces (removal also drops attached connections)|
+|`addConnection`, `updateConnection`, `removeConnection`|Connection ids are `max(id) + 1`|
+|`setViewState(pan, zoom)`|Stored in `canvas.view_state`|
+|`setSelection`, `setTool`|UI state|
+|`loadExcerpts`, `patchExcerpt`|Card previews|
+|`flush()`|Save now|
+
+**Autosave (500 ms) with a single-flight guard**
+
+- Every mutation marks `canvasDirty` and (re)starts a 500 ms timer.
+- `flush()` shares one in-flight promise; edits that happen _while saving_ trigger exactly one more pass.
+- On failure the dirty flag is restored and the error is reported.
+- There is no backend event for canvas saves — the resolved promise is the confirmation.
+
+**Virtual layout.** Markdown files directly inside the selected folder that are missing from `canvas.pieces` are laid out in a 3-column grid _in memory only_. They become persisted the first time the canvas is edited.
+
+### 7.4 `versionsStore` (`state/versions.ts`)
+
+**State:** `log`, `hasMore`, `page`, `selectedId`, `compareId`, `diff`, `isRoot`, `diffMode` (`"commit" | "current"`), `stats[commitId]`, `filters` (`{ query, path }`), `fileTouchIds`, `unpushed`, `createOpen`, loading flags (`loadingLog`, `loadingMore`, `loadingDiff`), `busy` (`push`, `pull`, `commit`).
+
+**Actions**
+
+|Action|Behavior|
+|---|---|
+|`loadLog({ reset })` / `loadMore()`|Pages of 50 via `gitApi.log`; with a path filter it uses `gitApi.fileHistory` (not paginated). Auto-selects HEAD if nothing is selected and prefetches stats for the first 12 commits|
+|`selectCommit(id)`|Loads the diff (see below)|
+|`setCompare(id)`|Compare two commits (older → newer)|
+|`setDiffMode(mode)`|`"commit"`: parent → selected. `"current"`: selected → HEAD|
+|`setFilters(patch)`|Changing `path` reloads the log; `query` is applied client-side by `selectVisibleLog`|
+|`loadFileHistory(path)`|Fills `fileTouchIds` (accent dot on nodes that touched the open file)|
+|`createCommit(message, author)`|Commit, toast, reload the log, select the new commit, `unpushed += 1`|
+|`push()` / `pull()`|Toasts; `pull` returns the `PullReport` so the caller can route conflicts|
+|`openParallel(id)`|Returns the parallel folder from `checkoutParallel`|
+|`restore(id)`|`gitApi.restore`, toast, reload log|
+|`onUncommittedChanged()`|300 ms debounce, probes HEAD with `log(1, 0)` and reloads only if HEAD moved|
+
+Diff loading is protected by a token so a slow response never overwrites a newer selection. The parent of commit _N_ is the next entry in the log (history is treated as linear). The root commit has no parent: `isRoot` is set and no diff is requested.
+
+### 7.5 `bookStore` (`state/book.ts`)
+
+**State:** `readingOrder`, `draftOrder` (non-null only in reorder mode), `includeToc`, `numberChapters`, `readingView`, `originLabels`, `saving`, `exporting`, `loaded`, `docs[path]` (`{ text, title, words }`).
+
+**`book.json`** (validated with zod; invalid content falls back to an empty reading order and shows a warning toast):
+
+```json
+{ "version": 1, "readingOrder": ["manuscript/front-matter/title.md", "..."], "includeToc": true, "numberChapters": true }
+```
+
+|Action|Behavior|
+|---|---|
+|`load()`|Reads and validates `book.json`, then loads documents|
+|`enterReorder()` / `exitReorder(save)`|Draft copy of the order; saving commits it and persists|
+|`move(from, to)`|Applies to the draft in reorder mode, otherwise to the live order (persisted)|
+|`addFile`, `removeFile`, `setOptions`|Mutate and persist|
+|`toggleReadingView`, `toggleOriginLabels`|View flags|
+|`loadDocs`, `patchDoc`|Document cache (patched live while typing)|
+|`export(format, output)`|Flushes pending persistence, then calls `exportApi.markdown`/`docx` with an `explicit_order` source; toasts the result|
+
+Persistence is debounced (400 ms) and **serialized** through a promise chain so writes never overlap. If `fileApi.write("book.json")` fails (file missing), it falls back to `fileApi.create` then write.
+
+### 7.6 `uiConfigStore` (`state/uiConfig.ts`) — persisted in `localStorage` (`mosaicplus.ui`)
+
+|Field|Persisted|Notes|
+|---|---|---|
+|`domain`|✅|`"versions" \| "structure" \| "book"`|
+|`theme`|✅|`"light" \| "dark" \| "system"`|
+|`editorWidth`|✅|**Pixels**, min 300|
+|`panelWidths`|✅|Percent layouts per `PanelGroup` key|
+|`settings`|✅|`authorName`, `authorEmail`, `advancedMode`|
+|`lastProjectPath`|✅|Used by Bootstrap|
+|`pieceColors`|✅|`path → color` (no backend field exists)|
+|`connStyles`|✅|`"<folder>:<id>" → { dashed, straight }` (no backend field exists)|
+|`editorVisible`, `editorMaximized`|❌|Transient|
+
+On hydrate, the persisted blob is parsed with a zod schema (`merge`); anything malformed falls back to defaults.
+
+### 7.7 `conflictsStore` (`state/conflicts.ts`)
+
+`conflicts: FileConflict[]` (`{ path, kind, at }`), `activePath`.
+
+|Action|Behavior|
+|---|---|
+|`push(event)`|Adds/replaces by path; first conflict becomes active|
+|`resolveKeepMine(path)`|Writes the editor buffer over the disk file, dismisses|
+|`resolveKeepDisk(path)`|Reloads from disk (or closes the tab for `DeletedExternally`), dismisses|
+|`dismiss(path)`, `setActive(path)`|Housekeeping|
+
+### 7.8 `noticesStore` (`state/notices.ts`) — extra store
+
+Central error funnel `report(error, context?)` and the current `banner`. See [15. Error handling](#15-error-handling).
+
+---
+
+## 8. Backend integration
+
+### 8.1 Bridge surface (`src/backend`, read-only)
+
+|API|Commands|
+|---|---|
+|`projectApi`|`open`, `create`, `close`, `flush`, `dirtySummary`|
+|`fileApi`|`read`, `write`, `create`, `rename`, `delete`, `list`, `tree`|
+|`canvasApi`|`load(folder)`, `save(folder, meta)`|
+|`gitApi`|`status`, `commit`, `log`, `diff`, `fileHistory`, `blame`, `checkoutParallel`, `restore`, `clone`, `push`, `pull`|
+|`exportApi`|`markdown(opts)`, `docx(opts)`|
+
+Errors are normalized into `MosaicBackendError` with a stable `code` (`IO`, `INVALID_PATH`, `INVALID_METADATA`, `GIT`, `CONFLICT`, `NOT_A_PROJECT`, `AUTH_REQUIRED`, `EXPORT`, `INTERNAL`).
+
+### 8.2 Events and `EventsBridge`
+
+`app/EventsBridge.tsx` is the **only** subscriber (via `listenBackendEvents`). Mapping:
+
+|Event|Reaction|
+|---|---|
+|`file:saved`|`editorStore.onFileSaved(path)`|
+|`file:external-change`|`editorStore.onExternalChange(path, kind)` + `projectStore.refreshTree()`|
+|`file:conflict`|`conflictsStore.push(event)` + warning toast|
+|`project:dirty-changed`|`projectStore.onDirtyChanged(count)`|
+|`project:uncommitted-changed`|`projectStore.onUncommittedChanged(count)` (refreshes git status) **and** `versionsStore.onUncommittedChanged()` (keeps the commit tree fresh without a manual refresh)|
+|`project:tree-changed`|`projectStore.onTreeChanged()`|
+
+The effect handles React StrictMode double-mounting with a `cancelled` flag so listeners never leak.
+
+### 8.3 Data model notes
+
+- `CanvasMeta.pieces` is a map `ProjectPath → PieceLayout { x, y, w, h, collapsed }`; connections are `{ id, from, to, label }`; `view_state` is `{ pan_x, pan_y, zoom }`.
+- `FileDiff.textual` is parsed as a **unified diff** by `lib/diff.ts`; `FileDiff.canvas` (`CanvasDiff`) feeds the Canvas tab of the commit detail.
+- `CommitInfo.timestamp` is in **seconds**; `DirEntryDto.modified_ms` is in milliseconds.
+
+---
+
+## 9. Hooks reference
+
+All hooks live in `src/hooks/` and are re-exported from `hooks/index.ts`.
+
+|Hook|Returns|Responsibility|
+|---|---|---|
+|`useOpenFile()`|`(path, opts?) => Promise<tabId \| null>`|**Rule 1.** Opens/activates a tab, shows the editor, dispatches `mosaic:focus-editor` so CodeMirror takes focus|
+|`useSelectFolder()`|`(folder) => Promise<void>`|Computes the folder's Markdown files from the tree and calls `structureStore.selectFolder` (which flushes first)|
+|`useCommitFlow()`|`{ author, changedFiles, busy, submit(message) }`|Flushes editor, canvas and backend, then `createCommit`; refreshes git status. The **only** path to a commit|
+|`useSync()`|`{ state, unpushed, busy, send, receive, reload }`|`state` is `"synced" \| "ahead" \| "conflict"`. `receive` routes pull conflicts to `conflictsStore` and refreshes tree/status|
+|`useExportBook()`|`{ exportBook(format), exporting }`|Shows the native "save as" dialog, then `bookStore.export`|
+|`useConflictResolution()`|`{ conflicts, active, setActive, keepMine, keepDisk, later }`|Wraps `conflictsStore` with toasts|
+|`useProjectPicker()`|`{ loading, openExisting, createNew, cloneRepo, closeProject }`|Folder dialogs + project lifecycle|
+|`useFileOps()`|`{ newFile, newFolder, rename, move, remove, revealOnCanvas, openInExternalEditor, revealOnDisk, viewHistory }`|File-system operations with tab/canvas bookkeeping|
+|`useCanvasActions()`|`{ createPieceAt, addExistingPiece }`|Create `untitled.md` at a canvas point, or add an existing file (drag from the tree)|
+|`useParallelVersion()`|`(commitId, filePath?) => Promise<void>`|Open as parallel folder: read-only tab of the active (or first changed) file at that version|
+|`useUnversioned()`|`Set<string>`|Paths with changes not yet in a version (amber dot)|
+|`usePanelSizes(key, fallback)`|`{ initial, onLayout }`|Persisted percentage layout for a `PanelGroup`|
+
+---
+
+## 10. UI layers and shared components
+
+The window is composed of five layers; only **Layer 3** changes when the domain changes.
+
+```
+┌────┬──────────────────────────────────────────────┐
+│ L0 │ L1  TopBar (project menu · search · tools)   │
+│ S  ├──────────────────────────────────────────────┤
+│ i  │ L2  TabsBar                                  │
+│ d  ├───────────────────────────────┬──────────────┤
+│ e  │ L3  Domain area               │ L4  Editor   │
+│ b  │ (Structure / Versions / Book) │ (optional)   │
+│ a  │                               │              │
+│ r  │                               │              │
+└────┴───────────────────────────────┴──────────────┘
+```
+
+### 10.1 Layer 0 — `DomainSidebar`
+
+76 px rail with the mosaic logo and three entries (Versions, Structure, Book). The active entry has a tinted background and a left accent bar. No status indicators.
+
+### 10.2 Layer 1 — `TopBar`
+
+- **Project menu:** Open, Create, Clone (dialog), Reveal in file manager, Close.
+- **`SearchPalette`:** flex-1 field; `Cmd/Ctrl+K` focuses it. Results: files (up to 6), already-loaded commits (up to 4), settings entries. Arrow keys / Enter / Escape supported.
+- **Right cluster:** keyboard-shortcuts cheat sheet; **sync menu** (Send, Receive, Reload project) with a state dot (green = synced, amber = ahead, red = conflict); avatar menu (author, Settings); overflow menu (Settings, toggle theme, Close project).
+
+### 10.3 Layer 2 — `TabsBar`
+
+- Never collapses: shows `No file open` plus the trailing `+` (opens `FilePicker`) when empty.
+- Each tab: file icon, name, amber dot (unversioned), blue dot (autosave pending/saving), pin icon, hover `…` menu, close `×`. Middle-click closes.
+- Menu / context menu actions: Close, Close others, Close all, Pin/Unpin, Reveal in folder tree, Reveal on canvas.
+- Tabs are reorderable with dnd-kit (horizontal sortable).
+- The active tab has a lighter background and an accent underline. Parallel tabs show a branch icon.
+
+### 10.4 Layer 3 — domain area
+
+Rendered by `AppLayout` inside a horizontal `PanelGroup`. Each domain has its own sub-splits whose sizes are persisted per domain key (`structure`, `versions`, `book`).
+
+### 10.5 Layer 4 — Editor (`EditorPanel`)
+
+Shown only when `editorVisible && activeTabId !== null`.
+
+- **Resizable**, min 300 px, width persisted (px) in `uiConfigStore`.
+- **Header:** file icon + name; actions: view toggle (cycles Write → Split → Preview), focus mode (maximize), close panel.
+- **Breadcrumb** (e.g. `MANUSCRIPT / ACT-1 / CHAPTER-1.MD`, uppercase, muted) above the body.
+- **Body:** `EditorBody` (CodeMirror 6) and/or `MarkdownPreview`.
+- **Footer:** `N words` + `Saved | Unsaved | Saving… | Could not save`; `External editor` link.
+- **Parallel version:** a banner `⚠ Parallel version · <hash> · read-only` with a **Return to present** button; the body is read-only.
+- Closing the panel does **not** close tabs; clicking a tab reopens it; closing the last tab closes the panel.
+
+**`EditorBody` details**
+
+- One `EditorView` for the whole panel; per-tab `EditorState` (undo history, selection) is cached in a `Map` and swapped on tab change.
+- The store buffer is the source of truth: typing flows to `setBuffer`; external reloads are dispatched into the view (guarded by a `silent` flag to avoid feedback loops).
+- Read-only is a `Compartment` (`EditorState.readOnly` + `EditorView.editable`).
+- Listens for `mosaic:focus-editor` to take focus.
+- Styling uses the CSS design tokens, so it follows the light/dark theme automatically; Markdown headings, quotes, emphasis and code have a `HighlightStyle`.
+
+### 10.6 Other shared components
+
+|Component|Purpose|
+|---|---|
+|`FilePicker`|Dialog with search + file list. Used by the tabs `+` and by Book "add file" (`markdownOnly`, `exclude`)|
+|`ProjectPicker`|Full-screen Open / Create / Clone|
+|`CloneDialog`|URL input, then folder chooser|
+|`SettingsModal`|Author name/email, theme, advanced mode|
+|`ErrorBanner`|Top-of-domain danger banner + pending-conflicts banner with **Review**|
+|`ConflictModal`|"Keep my version / Keep version on disk / Decide later" (accept deletion for `DeletedExternally`)|
+
+### 10.7 L4 primitives (`shared/ui`)
+
+`Button` (primary / secondary / ghost / danger; sm / md / icon), `Menu*` (dropdown) and `Context*` (context menu), `Dialog`, `Switch`, and `misc`: `StatusDot`, `Avatar`, `Kbd`, `Input`, `Eyebrow`, `Spinner`, `EmptyState`, `MosaicLogo`.
+
+---
+
+## 11. Domains
+
+### 11.1 Structure
+
+Layout: **Folder tree** (default 24 %) | **Canvas** (76 %), with the editor beside them when open.
+
+#### Folder tree (`FolderTree`)
+
+- Header `Folders & files` with a `+` menu (New folder / New file in the selected folder or root) and a **filter** field.
+- Tree is built from the flat listing (`buildTree`): hidden entries and `book.json` are omitted; folders first, then files, alphabetical; folders are implied by file paths.
+- Rows: chevron + icon + name; amber dot for unversioned files; a small grid icon on folders with canvas metadata; the selected folder and the file open in the editor are highlighted.
+- Interactions: click folder → select + load canvas (`useSelectFolder`); click file → `useOpenFile`; drag a file onto the canvas (native HTML5 drag, MIME `application/x-mosaic-path`) → add as a piece.
+- Context menu: Reveal in editor, Reveal on canvas, New file here, Rename…, Move…, Delete.
+- Footer legend: `Folder with canvas`.
+
+#### Canvas (`Canvas`)
+
+- **Ribbon:** folder breadcrumb; Select / Pan tools; **Connect** (enabled when exactly 2 pieces are selected); `…` menu (Add piece, Fit to screen, Reload canvas).
+- **Surface:** 24 px dotted grid that follows pan/zoom; the world is a CSS-transformed layer (`translate` + `scale`).
+- **Pan/zoom:** Pan tool, middle mouse button, or `Space` + drag pans; mouse wheel pans; `Ctrl/Cmd` + wheel zooms around the cursor (0.25×–2×). Pan/zoom are saved to `view_state` (debounced).
+- **Pieces (`Piece`):** card with file name, optional amber dot, `…` menu, title (serif) and excerpt. Collapsed cards show only the header with an expand chevron. Selected cards get an accent border and four corner resize handles.
+    - Drag: `@dnd-kit` (`distance: 4` activation so clicks still work); deltas are divided by zoom; dragging a selected piece moves the whole selection; connections follow live.
+    - Menu: Open in editor, Open in external editor, Collapse/Expand, View history, color (Default / Sage / Sand / Sky / Rose), Remove from canvas (**does not delete the file**).
+    - **Semantic zoom:** below 60 % zoom, cards show titles only.
+- **Selection rules:** click selects and opens the file (`useOpenFile`); `Ctrl/Cmd+click` toggles multi-select without opening; clicking empty space clears the selection. A card **never** becomes a text input.
+- **Create piece:** double-click empty space → creates `untitled.md` (unique name) at that point and opens it in the editor.
+- **Connections:** Bezier (or straight) arrows between the facing sides of two cards. The label chip sits at the curve midpoint; double-click to edit inline (Enter commits, Escape cancels). Right-click → edit label, straight/curved, solid/dashed, remove. `Delete`/`Backspace` removes the selected connection.
+- **Mini-map:** appears bottom-right only when the content does not fit the viewport.
+- **Bottom toolbar (`CanvasToolbar`):** `Canvas view · Write in the editor` hint; zoom `− 100 % +` and a _fit_ button.
+- **Empty states:** `Select a folder to view its canvas`; `This folder has no files yet` + `+ New file`; load failure message.
+
+### 11.2 Versions
+
+Layout: **Commit tree** (34 %) | **Commit detail** (66 %), with a full-width **action bar** (48 px) at the bottom.
+
+#### Commit tree (`CommitTree`, `CommitNode`)
+
+- Header: `Version history` + current branch name.
+- **Ghost node** at the top: dashed amber circle, `Unversioned changes`, and `N files · working folder`. Clicking opens the _Create version_ modal.
+- **Commit nodes** (newest first): relative time, bold message, summary line (`3 files · +94 −32 words` once stats are loaded, or `Project created` for the root). HEAD has an accent ring and a `HEAD` chip; nodes touching the open file show a small accent dot on the left.
+- **Virtualized windowing:** fixed 84 px rows with overscan; more commits load near the bottom (`loadMore`).
+- **Interactions:** click selects; `Ctrl/Cmd+click` toggles comparison with another commit. Context menu: Open as parallel folder, Restore this version (with confirmation), Copy message, View changed files.
+- A path filter (set by _View history_) shows a chip with **Clear**.
+
+#### Commit detail (`CommitDetail`, `DiffView`)
+
+- `SELECTED VERSION` (or `Comparing two versions`) + `branch · shortHash`; large serif heading; author avatar, full date; `N files changed`, `+X words`, `−Y words`.
+- Actions: **Open as parallel folder**, **Restore this version**.
+- Tabs: **Text**, **Canvas**, **Files N**, plus a `Read-only comparison` label.
+- **Comparison base:** `This version's changes` vs `Selected version → Current file`.
+- **Text:** one `DiffView` per file — header (`path`, `+N −M`, click opens the _current_ file), dual line numbers, add/delete tinting (deletions struck through), and `··· N unchanged lines` dividers between hunks. Read-only.
+- **Canvas:** SVG ghost overlay for moved pieces (dashed = before, solid = after) plus a list of added/removed pieces and connections.
+- **Files:** list of changed files; clicking one filters the Text tab to it.
+- Clicking a file in a diff opens the **current** version in the editor. To read an old version use _Open as parallel folder_.
+
+#### Action bar (`VersionsActionBar`)
+
+`+ Create version` (primary) · sync chip (`Synchronized`, `N ahead`, `Conflicts`) · `Send` · `Receive` · `Filters` menu · `Search commits...` field.
+
+#### Create version modal (`CreateVersionModal`)
+
+- Autofocused message textarea (`Cmd/Ctrl+Enter` submits).
+- Author line `Author: Name <email>`, or a warning when no author is configured.
+- Changed-files list (all checked and disabled — see [limitations](#16-known-limitations-and-backend-gaps)).
+- `Cancel` / `Create version`; shows a spinner while committing.
+
+### 11.3 Book
+
+Layout: **Action bar** on top, then **Reading order** (24 %) | **Manuscript** (76 %).
+
+#### Action bar (`BookActionBar`)
+
+Title `Book`; buttons **Order files** (reorder mode), **Export** (Markdown / DOCX → `ExportModal`), **Preview** (toggles _reading view_). In reorder mode the bar shows hint text plus **Cancel** / **Save order**.
+
+#### Reading order (`ReadingOrder`)
+
+- Header `Reading order` + `+` (adds a Markdown file through `FilePicker`).
+- Each row: grip handle, zero-padded index, bold file name, title, and `section · N words`; amber dot if unversioned; the row matching the active editor tab gets a tinted background and a left accent bar.
+- Drag to reorder (dnd-kit sortable). Outside reorder mode a drop updates `readingOrder` and persists; in reorder mode it updates `draftOrder` until **Save order**.
+- Footer: `N files in manuscript` / `Drag files to shape the reading order.`
+
+#### Manuscript (`Manuscript`)
+
+- Strip: `MANUSCRIPT` and a toggle for origin labels (`Reading view · Origins visible/hidden`).
+- A centered "page" with:
+    - **Title block:** title from `front-matter/title.md` (or the project name), author, and a dedication line from `front-matter/dedication.md`. These two files are consumed by the title block and not rendered as sections.
+    - **Contents** (if `includeToc`): two columns, numbered, clickable (smooth-scroll to the section). Unnumbered entries (e.g. files starting with `interlude`) show `—`.
+    - **Sections:** each file shows an origin chip (`03 path · N words`), a heading (`1. Title` when `numberChapters`), the rendered body, and a centered divider `end of path ↗`.
+- **Read-only.** Clicking a block calls `useOpenFile(sourcePath)`; the block matching the active tab gets a left accent bar and tint.
+- **Reading view** hides origin chips and dividers.
+- Empty state: `Select files to compose the manuscript` + `+ Add files`.
+
+#### Export (`ExportModal`)
+
+Toggles for table of contents and chapter numbering, then the native "save as" dialog; on success a toast reports the number of exported documents and warnings.
+
+---
+
+## 12. Cross-cutting behaviors
+
+### Rule 1 — Universal file-click contract
+
+Every click on a file — canvas piece, folder-tree row, tab, manuscript block, reading-order row, diff header — goes through `useOpenFile(path)`: activate/open the tab, show the editor, focus CodeMirror.
+
+### Rule 2 — Viewers are read-only
+
+Canvas, commit tree, diff and manuscript do not edit text. Allowed inline edits are metadata only: arrow labels, piece positions/sizes/colors.
+
+### Rule 3 — Debounced autosave, manual commit
+
+Files: 300 ms. Canvas: 500 ms. `book.json`: 400 ms. `git.commit` is invoked **only** from `useCommitFlow` (Create version modal).
+
+### Rule 4 — Loading states
+
+Every async action shows a subtle inline indicator (`Spinner`, disabled buttons). There are no full-page spinners except the brief boot logo. Toasts confirm: version created, push, pull, export, conflict detected, restore.
+
+### Rule 5 — Error handling
+
+See [15. Error handling](#15-error-handling).
+
+### Keyboard and mouse shortcuts
+
+|Action|Shortcut|
+|---|---|
+|Focus search|`Cmd/Ctrl + K`|
+|Close a tab|Middle-click|
+|Create a piece|Double-click empty canvas|
+|Multi-select pieces|`Cmd/Ctrl + click`|
+|Compare two versions|`Cmd/Ctrl + click` on a second commit|
+|Pan canvas|`Space` + drag, middle mouse, Pan tool, or wheel|
+|Zoom canvas|`Ctrl/Cmd + wheel`, toolbar buttons|
+|Delete selected connection|`Delete` / `Backspace`|
+|Submit commit message|`Cmd/Ctrl + Enter`|
+
+### Empty and edge states
+
+|Situation|UI|
+|---|---|
+|No project|`ProjectPicker` full-screen|
+|No tabs|Tabs bar shows `No file open` + `+`|
+|No folder selected|`Select a folder to view its canvas`|
+|Folder without files|`This folder has no files yet` + `+ New file`|
+|No commits|`Project created · just now`|
+|No selected version|`Select a version to see what changed`|
+|Empty reading order|`Select files to compose the manuscript` + `+ Add files`|
+|Conflict detected|Top banner + modal|
+|Parallel version open|Editor banner with `Return to present`|
+
+---
+
+## 13. Design system
+
+### 13.1 Tokens (`src/index.css`)
+
+Colors are CSS variables on `:root` (light) and `.dark`, surfaced to Tailwind as semantic names (`bg-bg`, `text-muted`, `border-border`, …).
+
+|Token|Light|Dark|Use|
+|---|---|---|---|
+|`--bg`|`#faf9f5`|`#181b19`|App background|
+|`--rail`|`#eae9e2`|`#121412`|Sidebar, tab strip|
+|`--field`|`#f0efe8`|`#212522`|Inputs, diff headers|
+|`--soft`|`#e6ebe1`|`#26332b`|Selected rows|
+|`--hover`|`#f1f0ea`|`#1e221f`|Hover|
+|`--border`|`#dedfd6`|`#2c322d`|1 px borders|
+|`--fg` / `--muted` / `--faint`|`#2a312c` / `#6c736b` / `#9aa096`|`#e4e7e1` / `#97a098` / `#6c746d`|Text|
+|`--accent`|`#536f5a`|`#86a78f`|Sage accent|
+|`--amber`|`#cf9f5e`|`#d4a560`|Unversioned dot|
+|`--blue`|`#6e92c7`|`#7fa0d4`|Autosave dot|
+|`--card`, `--canvas`|`#fcfbf8`, `#f4f3ec`|`#1d211e`, `#161917`|Cards, canvas|
+|`--del-*` / `--add-*`|salmon / green tints|dark equivalents|Diff|
+
+> The colors were taken from the reference screenshots (sage-green palette). The original prompt suggested indigo; the reference wins.
+
+### 13.2 Typography
+
+- **Inter** — UI.
+- **Lora** — editorial serif for canvas cards, editor, diffs, commit titles and the manuscript.
+- **JetBrains Mono** — commit hashes and paths in code-like contexts.
+
+### 13.3 Shape, spacing and motion
+
+- Radii: 6 px cards, 4 px inputs, full for dots.
+- 1 px muted borders; spacing follows the 4/8/12/16/24/32 scale.
+- Motion: 120–160 ms ease-out; menus use a small pop, dialogs fade in; status dots are never animated.
+- Canvas background: 24 px dot grid via `radial-gradient`, scaled with zoom.
+
+### 13.4 Theming
+
+`Providers` toggles the `dark` class on `<html>` from `uiConfigStore.theme`; `"system"` follows `prefers-color-scheme` live. Changing the theme from the Settings modal, the avatar/overflow menu, or the search palette updates it everywhere (CodeMirror included, since it uses the CSS variables).
+
+---
+
+## 14. Persistence reference
+
+|What|Where|Mechanism|
+|---|---|---|
+|UI preferences (domain, theme, editor width, panel sizes, settings, last project, piece colors, connection styles)|`localStorage["mosaicplus.ui"]`|Zustand `persist` + zod validation on hydrate|
+|Selected folder|`localStorage["mosaicplus.structure"]`|Zustand `persist` (`selectedFolder` only)|
+|File content|Project files via `fileApi.write`|Autosave (300 ms)|
+|Canvas layout, connections, view state|Backend canvas metadata via `canvasApi.save`|Autosave (500 ms), single-flight|
+|Reading order & export options|`<project>/book.json` via `fileApi.write`|Debounced (400 ms), serialized|
+|Versions|Git (backend)|Manual, via Create version|
+
+Not persisted across restarts: open tabs, editor visibility, selection, compare state, filters.
+
+---
+
+## 15. Error handling
+
+All errors are funneled through `noticesStore.report(error, context?)`:
+
+|Error|Presentation|
+|---|---|
+|`IO`, `INVALID_PATH`, `INVALID_METADATA`, `GIT`, `EXPORT`, `AUTH_REQUIRED`, `NOT_A_PROJECT`|Inline **danger banner** at the top of the domain (`ErrorBanner`), dismissible|
+|`CONFLICT`|Routed to `conflictsStore` (via the registered sink) → banner + `ConflictModal`; falls back to a warning toast if no path is provided|
+|Anything else (`INTERNAL`, plain `Error`s)|**Toast**|
+|Conflict events from the backend (`file:conflict`)|`conflictsStore.push` + warning toast|
+
+Stores catch backend errors themselves (e.g. a failed canvas save restores `canvasDirty`; a failed file write sets that tab to `error`), so components rarely need `try/catch`.
+
+---
+
+## 16. Known limitations and backend gaps
+
+These are places where the bridge does not expose what the specification assumed. Each is handled with a documented fallback:
+
+|Area|Limitation|Current behavior|
+|---|---|---|
+|Partial commits|`git_commit` takes no file list|Create-version checklist is read-only; **all** changes are committed|
+|Branch graph|`CommitInfo` has no parent ids|Linear graph; a commit's parent is the next log entry|
+|Sync status|No ahead/behind counters|`N ahead` = versions created locally since the last successful Send; `Synchronized` otherwise|
+|Author|`ProjectInfo` has no author|Settings → latest commit author → none|
+|Piece color / arrow style|`PieceLayout` / `Connection` have no such fields|Stored locally in `uiConfigStore` (per machine, not in the project)|
+|New folder|No `mkdir` command|Creates `<folder>/untitled.md`|
+|Parallel folder|Return value semantics unspecified|`checkoutParallel`'s string is treated as a project-relative prefix|
+|Canvas-bearing folders|No explicit flag|Heuristic in `FolderTree.hasCanvasMeta` (looks for `canvas*.json` next to the folder or under `.mosaic/`) — adjust to your backend|
+|Unplaced files|Backend does not auto-populate canvases|Markdown files missing from the canvas are laid out in a virtual grid until the first edit|
+|Unchanged-lines dividers|Only diff hunks are available|The `··· N unchanged lines` divider is informational (not expandable)|
+|Multi-line preview|Preview renders headings, paragraphs, quotes, `**bold**`, `*italic*`, `` `code` `` only|Lists, tables, images and links are shown as plain text|
+
+### Deferred to v2 (intentionally not implemented)
+
+Blame UI, visual canvas diff, merge conflict resolver beyond _keep mine / keep disk_, global manuscript text search, multi-select operations on the commit tree beyond Ctrl+click compare, branch create/merge/rebase UI, multi-window parallel projects.
+
+---
+
+## 17. Extending the app
+
+### Add a new store
+
+1. Create `src/state/<name>.ts` with `create<State>()(devtools(..., { name }))`.
+2. If it holds project-bound data, register `onProjectClosed(() => reset)` and (if it has pending writes) `onBeforeProjectClose(flush)` from `state/lifecycle.ts`.
+3. Export it from `state/index.ts`.
+4. Do **not** import another store that (transitively) imports this one — use `getState()` from the lower store only.
+
+### Add a domain hook
+
+Create `src/hooks/useX.ts`, combine store actions (and the backend through stores or `@/backend`), export from `hooks/index.ts`. Components should only call the hook.
+
+### React to a new backend event
+
+1. Add the handler in `app/EventsBridge.tsx` (and extend `listenBackendEvents` in the bridge if the event is new — that is a bridge change).
+2. Implement a store action that handles it; keep the bridge free of logic.
+
+### Add a new domain
+
+1. Add the id to `Domain` in `uiConfig.ts` and an entry to `DomainSidebar`.
+2. Create `src/domains/<name>/<Name>Domain.tsx` using `usePanelSizes("<name>", [...])`.
+3. Register it in the `DomainView` map in `app/AppLayout.tsx`.
+
+### Add a canvas piece action
+
+Extend the `actions` array in `domains/structure/Piece.tsx`; it feeds both the `…` dropdown and the context menu.
+
+---
+
+## 18. Testing and verification checklist
+
+Automated checks (all must pass):
+
+```bash
 npm run typecheck
 npm run lint
 npm run build
-npm run tauri dev
 ```
 
-- `npm run dev` starts Vite on port `1420`, the URL configured for the Tauri development WebView. `strictPort` is enabled, so a busy port is an explicit startup error rather than silently selecting a different port.
-- `npm run typecheck` runs `tsc --noEmit`.
-- `npm run lint` runs ESLint against `src`.
-- `npm run build` runs the TypeScript check before `vite build`.
-- `npm run tauri dev` starts the desktop shell and its configured frontend dev server.
-- Tauri production builds run `npm run build` before packaging and use `../dist` as `frontendDist`, relative to `src-tauri`.
+Manual acceptance checklist (inside Tauri, ~1440×900, light and dark):
 
-The Vite `@` alias points to `src`, and `tsconfig.json` declares the matching TypeScript path alias. Keep both definitions aligned when changing aliases.
+1. The four persistent layers are always visible; switching domains only replaces Layer 3.
+2. Tabs persist across domain switches.
+3. Clicking a file anywhere opens the editor beside the current domain.
+4. The canvas never allows inline text editing; only arrow labels and layout edits are inline.
+5. Typing shows `Unsaved` → `Saving…` → `Saved`, and `Saved` appears only after `file:saved`.
+6. Creating a version updates the commit tree without a manual refresh.
+7. The reading order survives an app restart (`book.json`).
+8. The layout visually matches the reference screenshots in both themes.
+9. All async operations show a loading state and toast feedback.
+10. Adding `import ... from "@/backend"` inside `src/domains/**` fails `npm run lint`.
 
-For plain-browser previews, React can render, but native dialog, opener, invoke, and event capabilities require the Tauri runtime. A browser preview is not a substitute for validating desktop workflows.
+Additional scenarios worth testing: switching canvas folders right after a drag (no lost edits), external edit of an open clean file (buffer follows disk), external edit of a dirty file (conflict modal), closing the app with unsaved typing (flush on close), invalid `book.json` (warning toast, empty order), and opening a parallel version then _Return to present_.
 
-## 14. Known Gaps and Integration Notes
+---
 
-- Native plugin calls require matching Rust dependencies, plugin registration, and Tauri capability permissions in the host application.
-- The project clone action is presented in the initial picker, but the current Rust `git_clone` IPC handler requires an already-open project. As a result, cloning from the no-project state is not a complete working flow.
-- The parallel checkout backend implementation currently contains a duplicate worktree creation call; this can make opening a parallel version report an error after creating the destination.
-- Creating a folder is implemented through a placeholder file, not a first-class directory operation.
-- The advanced create-version file checklist cannot select a subset because the backend commit API commits the repository's changes as a whole.
-- Search coverage, history filtering, and branch visualization are narrower than the aspirational UI description.
-- The global editor and canvas/book previews share in-memory content only for documents already loaded in their respective stores; do not assume every preview has eagerly loaded every project file.
+## 19. Glossary
 
-These are behavior and integration caveats, not claims that the frontend cannot render. Consult [Bridge](../Bridge.md) for the IPC contract notes and [UI Detail](../UI%20Detail.md) for the product layout/design narrative; where either conflicts with the code described here, the implementation is authoritative.
+| Term                          | Meaning                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------- |
+| **Piece**                     | A file represented as a card on a folder's canvas                                         |
+| **Canvas**                    | The per-folder arrangement of pieces, connections and view state                          |
+| **Version**                   | A Git commit, created manually                                                            |
+| **Unversioned**               | A file with changes not yet in any version (amber dot)                                    |
+| **Parallel version / folder** | A read-only checkout of a past version opened beside the present project                  |
+| **HEAD**                      | The latest version of the current branch                                                  |
+| **Reading order**             | The ordered list of files that make up the manuscript (`book.json`)                       |
+| **Manuscript**                | The rendered concatenation of the reading order                                           |
+| **Origin label / chip**       | Small marker in the manuscript showing which file a block comes from                      |
+| **Ghost node**                | The dashed "Unversioned changes" node at the top of the commit tree                       |
+| **Single-flight**             | A guard that lets only one save run at a time, re-running once if edits arrived meanwhile |

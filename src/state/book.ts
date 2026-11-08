@@ -2,12 +2,12 @@ import { create } from "zustand";
 import { devtools } from "zustand/middleware";
 import { z } from "zod";
 import { toast } from "sonner";
-import { exportApi, fileApi } from "@/backend";
+import { exportApi, fileApi, MosaicBackendError } from "@/backend";
 import type { ExportReport } from "./types";
 import { useNoticesStore } from "./notices";
 import { onBeforeProjectClose, onProjectClosed } from "./lifecycle";
 import { arrayMove } from "@/lib/utils";
-import { basename } from "@/lib/paths";
+import { basename, pathMatches } from "@/lib/paths";
 import { countWords, titleOf } from "@/lib/words";
 
 export const BOOK_FILE = "book.json";
@@ -42,6 +42,8 @@ interface BookState {
   move: (from: number, to: number) => void;
   addFile: (path: string) => void;
   removeFile: (path: string) => void;
+  renamePaths: (from: string, to: string) => void;
+  removePaths: (path: string) => void;
   setOptions: (patch: Partial<Pick<BookState, "includeToc" | "numberChapters">>) => void;
   toggleReadingView: () => void;
   toggleOriginLabels: () => void;
@@ -63,8 +65,13 @@ export const useBookStore = create<BookState>()(
         const json = JSON.stringify({ version: 1, readingOrder, includeToc, numberChapters }, null, 2);
         set({ saving: true });
         try {
-          try { await fileApi.write(BOOK_FILE, json); }
-          catch { await fileApi.create(BOOK_FILE); await fileApi.write(BOOK_FILE, json); }
+          try {
+            await fileApi.write(BOOK_FILE, json);
+          } catch (error) {
+            if (!(error instanceof MosaicBackendError) || error.code !== "NOT_FOUND") throw error;
+            await fileApi.create(BOOK_FILE);
+            await fileApi.write(BOOK_FILE, json);
+          }
         } catch (e) { useNoticesStore.getState().report(e, "book-save"); }
         finally { set({ saving: false }); }
       };
@@ -84,17 +91,44 @@ export const useBookStore = create<BookState>()(
         readingView: false, originLabels: true, saving: false, exporting: false, loaded: false, docs: {},
 
         load: async () => {
+          let raw: string;
           try {
-            const raw = await fileApi.read(BOOK_FILE);
-            const parsed = bookFileSchema.safeParse(JSON.parse(raw));
-            if (parsed.success) {
-              set({ readingOrder: parsed.data.readingOrder, includeToc: parsed.data.includeToc, numberChapters: parsed.data.numberChapters, loaded: true });
-              await get().loadDocs(parsed.data.readingOrder);
+            raw = await fileApi.read(BOOK_FILE);
+          } catch (error) {
+            if (error instanceof MosaicBackendError && error.code === "NOT_FOUND") {
+              set({ readingOrder: [], draftOrder: null, docs: {}, includeToc: true, numberChapters: true, loaded: true });
               return;
             }
+            useNoticesStore.getState().report(error, "book-load");
+            set({ loaded: true });
+            return;
+          }
+
+          let value: unknown;
+          try {
+            value = JSON.parse(raw);
+          } catch {
             toast.warning("book.json is not valid; starting with an empty reading order.");
-          } catch { /* no book.json yet: first run */ }
-          set({ loaded: true });
+            set({ readingOrder: [], draftOrder: null, docs: {}, includeToc: true, numberChapters: true, loaded: true });
+            return;
+          }
+
+          const parsed = bookFileSchema.safeParse(value);
+          if (!parsed.success) {
+            toast.warning("book.json is not valid; starting with an empty reading order.");
+            set({ readingOrder: [], draftOrder: null, docs: {}, includeToc: true, numberChapters: true, loaded: true });
+            return;
+          }
+
+          set({
+            readingOrder: parsed.data.readingOrder,
+            draftOrder: null,
+            includeToc: parsed.data.includeToc,
+            numberChapters: parsed.data.numberChapters,
+            docs: {},
+            loaded: true,
+          });
+          await get().loadDocs(parsed.data.readingOrder);
         },
 
         enterReorder: () => set((s) => ({ draftOrder: [...s.readingOrder] })),
@@ -115,6 +149,29 @@ export const useBookStore = create<BookState>()(
           void get().loadDocs([path]);
         },
         removeFile: (path) => { set((s) => ({ readingOrder: s.readingOrder.filter((p) => p !== path) })); persist(); },
+        renamePaths: (from, to) => {
+          const remap = (path: string) => pathMatches(path, from) ? `${to}${path.slice(from.length)}` : path;
+          set((s) => {
+            const docs: Record<string, BookDoc> = {};
+            for (const [path, doc] of Object.entries(s.docs)) docs[remap(path)] = doc;
+            return {
+              readingOrder: s.readingOrder.map(remap),
+              draftOrder: s.draftOrder?.map(remap) ?? null,
+              docs,
+            };
+          });
+          persist();
+        },
+        removePaths: (path) => {
+          const before = get().readingOrder;
+          const readingOrder = before.filter((entry) => !pathMatches(entry, path));
+          set((s) => ({
+            readingOrder,
+            draftOrder: s.draftOrder?.filter((entry) => !pathMatches(entry, path)) ?? null,
+            docs: Object.fromEntries(Object.entries(s.docs).filter(([entry]) => !pathMatches(entry, path))),
+          }));
+          if (readingOrder.length !== before.length) persist();
+        },
         setOptions: (patch) => { set(patch); persist(); },
         toggleReadingView: () => set((s) => ({ readingView: !s.readingView })),
         toggleOriginLabels: () => set((s) => ({ originLabels: !s.originLabels })),

@@ -1,11 +1,12 @@
 import { create } from "zustand";
 import { devtools, persist } from "zustand/middleware";
-import { canvasApi, fileApi } from "@/backend";
+import { canvasApi, fileApi, MosaicBackendError } from "@/backend";
 import type { CanvasMeta, Connection, PieceLayout } from "./types";
 import { useNoticesStore } from "./notices";
+import { useProjectStore } from "./project";
 import { onBeforeProjectClose, onProjectClosed } from "./lifecycle";
 import { excerptOf, titleOf, countWords } from "@/lib/words";
-import { basename } from "@/lib/paths";
+import { basename, pathMatches } from "@/lib/paths";
 
 export interface Excerpt { title: string; excerpt: string; words: number }
 export type CanvasTool = "select" | "hand";
@@ -24,6 +25,9 @@ interface StructureState {
   excerpts: Record<string, Excerpt>;
   selectFolder: (folder: string, files?: string[]) => Promise<void>;
   reloadCanvas: () => Promise<void>;
+  recreateFromVirtualLayout: () => Promise<void>;
+  renamePaths: (from: string, to: string) => void;
+  removePaths: (path: string) => void;
   updatePiece: (path: string, patch: Partial<PieceLayout>) => void;
   addPiece: (path: string, at?: { x: number; y: number }) => void;
   removePiece: (path: string) => void;
@@ -32,7 +36,7 @@ interface StructureState {
   removeConnection: (id: number) => void;
   setViewState: (pan: { x: number; y: number }, zoom: number) => void;
   setSelection: (paths: string[]) => void;
-  setTool: (t: CanvasTool) => void;
+  setTool: (tool: CanvasTool) => void;
   flush: () => Promise<void>;
   loadExcerpts: (paths: string[]) => Promise<void>;
   patchExcerpt: (path: string, content: string) => void;
@@ -43,30 +47,73 @@ let inflight: Promise<void> | null = null;
 let rerun = false;
 let knownFiles: string[] = [];
 
-/** Files of the folder that are not yet on the canvas are laid out virtually; they persist on first edit. */
+function emptyCanvas(folder: string): CanvasMeta {
+  return { folder, schema_version: 1, pieces: {}, connections: [], view_state: emptyView };
+}
+
+/** Files in the selected folder that have no explicit layout receive a virtual 3-column grid. */
 function withAutoLayout(meta: CanvasMeta, files: string[]): CanvasMeta {
   const pieces = { ...meta.pieces };
-  let i = Object.keys(pieces).length;
-  for (const f of files) {
-    if (pieces[f]) continue;
-    pieces[f] = { x: 48 + (i % 3) * 312, y: 96 + Math.floor(i / 3) * 224, ...DEFAULT_PIECE, collapsed: false };
-    i += 1;
+  let index = Object.keys(pieces).length;
+  for (const path of files) {
+    if (pieces[path]) continue;
+    pieces[path] = {
+      x: 48 + (index % 3) * 312,
+      y: 96 + Math.floor(index / 3) * 224,
+      ...DEFAULT_PIECE,
+      collapsed: false,
+    };
+    index += 1;
   }
   return { ...meta, pieces, view_state: meta.view_state ?? emptyView };
+}
+
+function validCanvas(meta: CanvasMeta): boolean {
+  const values = Object.values(meta.pieces);
+  if (values.some((piece) =>
+    ![piece.x, piece.y, piece.w, piece.h].every(Number.isFinite) || piece.w <= 0 || piece.h <= 0)) return false;
+  if (![meta.view_state.pan_x, meta.view_state.pan_y, meta.view_state.zoom].every(Number.isFinite) || meta.view_state.zoom <= 0) return false;
+  const ids = new Set<number>();
+  for (const connection of meta.connections) {
+    if (!Number.isSafeInteger(connection.id) || connection.id < 0 || ids.has(connection.id)) return false;
+    if (!meta.pieces[connection.from] || !meta.pieces[connection.to] || connection.label.length > 500) return false;
+    ids.add(connection.id);
+  }
+  return true;
+}
+
+function pruneMissingPieces(meta: CanvasMeta, projectFiles: Set<string>): CanvasMeta {
+  const pieces = Object.fromEntries(Object.entries(meta.pieces).filter(([path]) => projectFiles.has(path)));
+  const connections = meta.connections.filter((connection) => pieces[connection.from] && pieces[connection.to]);
+  if (Object.keys(pieces).length === Object.keys(meta.pieces).length && connections.length === meta.connections.length) return meta;
+  return { ...meta, pieces, connections };
 }
 
 export const useStructureStore = create<StructureState>()(
   devtools(
     persist(
       (set, get) => {
-        const schedule = () => { clearTimeout(timer); timer = setTimeout(() => { void get().flush(); }, SAVE_MS); };
-        const mutate = (fn: (c: CanvasMeta) => CanvasMeta) => {
-          const c = get().canvas;
-          if (!c) return;
-          set({ canvas: fn(c), canvasDirty: true });
+        const schedule = () => {
+          clearTimeout(timer);
+          timer = setTimeout(() => { void get().flush(); }, SAVE_MS);
+        };
+        const mutate = (update: (canvas: CanvasMeta) => CanvasMeta) => {
+          const canvas = get().canvas;
+          if (!canvas) return;
+          const next = update(canvas);
+          if (!validCanvas(next)) {
+            useNoticesStore.getState().report(new Error("The canvas change contains invalid dimensions, coordinates, zoom, or connections."), "canvas-validation");
+            return;
+          }
+          set({ canvas: next, canvasDirty: true });
           schedule();
         };
+
         const load = async (folder: string) => {
+          if (!folder) {
+            set({ canvas: null, canvasDirty: false, canvasLoading: false });
+            return;
+          }
           set({ canvasLoading: true });
           try {
             const meta = await canvasApi.load(folder);
@@ -74,47 +121,149 @@ export const useStructureStore = create<StructureState>()(
             const merged = withAutoLayout(meta, knownFiles);
             set({ canvas: merged, canvasDirty: false, canvasLoading: false });
             void get().loadExcerpts(Object.keys(merged.pieces));
-          } catch (e) {
+          } catch (error) {
+            if (get().selectedFolder !== folder) return;
+            if (error instanceof MosaicBackendError && error.code === "NOT_FOUND") {
+              const virtual = withAutoLayout(emptyCanvas(folder), knownFiles);
+              set({ canvas: virtual, canvasDirty: false, canvasLoading: false });
+              void get().loadExcerpts(Object.keys(virtual.pieces));
+              return;
+            }
+            if (error instanceof MosaicBackendError && error.code === "INVALID_METADATA") {
+              const virtual = withAutoLayout(emptyCanvas(folder), knownFiles);
+              set({ canvas: virtual, canvasDirty: false, canvasLoading: false });
+              void get().loadExcerpts(Object.keys(virtual.pieces));
+              useNoticesStore.getState().report(error, "canvas-load-invalid");
+              return;
+            }
             set({ canvas: null, canvasLoading: false });
-            useNoticesStore.getState().report(e, "canvas");
+            useNoticesStore.getState().report(error, "canvas-load");
           }
         };
+
         return {
-          selectedFolder: null, canvas: null, canvasDirty: false, canvasLoading: false, selection: [], tool: "select", excerpts: {},
+          selectedFolder: null, canvas: null, canvasDirty: false, canvasLoading: false,
+          selection: [], tool: "select", excerpts: {},
 
           selectFolder: async (folder, files = []) => {
-            await get().flush(); // never lose edits when switching folders
+            await get().flush();
             knownFiles = files;
             set({ selectedFolder: folder, selection: [] });
             await load(folder);
           },
-          reloadCanvas: async () => { const f = get().selectedFolder; if (f) { await get().flush(); await load(f); } },
+          reloadCanvas: async () => {
+            const folder = get().selectedFolder;
+            if (folder === null || folder === "") return;
+            await get().flush();
+            await load(folder);
+          },
+          recreateFromVirtualLayout: async () => {
+            const folder = get().selectedFolder;
+            const canvas = get().canvas;
+            if (!folder || !canvas) return;
+            try {
+              const valid = withAutoLayout({ ...canvas, folder }, knownFiles);
+              if (!validCanvas(valid)) throw new Error("The virtual canvas contains invalid data.");
+              await canvasApi.save(folder, valid);
+              set({ canvas: valid, canvasDirty: false });
+              useNoticesStore.getState().dismiss();
+            } catch (error) {
+              useNoticesStore.getState().report(error, "canvas-save");
+            }
+          },
 
-          updatePiece: (path, patch) => mutate((c) => (c.pieces[path] ? { ...c, pieces: { ...c.pieces, [path]: { ...c.pieces[path], ...patch } } } : c)),
-          addPiece: (path, at) =>
-            mutate((c) => ({ ...c, pieces: { ...c.pieces, [path]: { x: at?.x ?? 80, y: at?.y ?? 80, ...DEFAULT_PIECE, collapsed: false } } })),
-          removePiece: (path) =>
-            mutate((c) => {
-              const pieces = { ...c.pieces };
-              delete pieces[path];
-              return { ...c, pieces, connections: c.connections.filter((k) => k.from !== path && k.to !== path) };
-            }),
+          renamePaths: (from, to) => {
+            const remap = (path: string) => pathMatches(path, from) ? `${to}${path.slice(from.length)}` : path;
+            const state = get();
+            const canvas = state.canvas;
+            const canvasAffected = Boolean(canvas && (
+              pathMatches(canvas.folder, from) || Object.keys(canvas.pieces).some((path) => pathMatches(path, from))
+            ));
+            const nextCanvas = canvas && canvasAffected ? {
+              ...canvas,
+              folder: remap(canvas.folder),
+              pieces: Object.fromEntries(Object.entries(canvas.pieces).map(([path, layout]) => [remap(path), layout])),
+              connections: canvas.connections.map((connection) => ({
+                ...connection, from: remap(connection.from), to: remap(connection.to),
+              })),
+            } : canvas;
+            const excerpts = Object.fromEntries(Object.entries(state.excerpts).map(([path, excerpt]) => [remap(path), excerpt]));
+            knownFiles = knownFiles.map(remap);
+            const selectedFolder = state.selectedFolder !== null ? remap(state.selectedFolder) : null;
+            set({
+              selectedFolder,
+              canvas: nextCanvas,
+              canvasDirty: state.canvasDirty || canvasAffected,
+              excerpts,
+              selection: state.selection.map(remap),
+            });
+            if (canvasAffected) schedule();
+          },
+
+          removePaths: (path) => {
+            const state = get();
+            knownFiles = knownFiles.filter((entry) => !pathMatches(entry, path));
+            const selectedRemoved = state.selectedFolder !== null && pathMatches(state.selectedFolder, path);
+            if (selectedRemoved) {
+              set({ selectedFolder: null, canvas: null, canvasDirty: false, selection: [], excerpts: {} });
+              return;
+            }
+            if (!state.canvas) {
+              set({ excerpts: Object.fromEntries(Object.entries(state.excerpts).filter(([entry]) => !pathMatches(entry, path))) });
+              return;
+            }
+            const pieces = Object.fromEntries(Object.entries(state.canvas.pieces).filter(([entry]) => !pathMatches(entry, path)));
+            const connections = state.canvas.connections.filter((connection) => pieces[connection.from] && pieces[connection.to]);
+            const changed = Object.keys(pieces).length !== Object.keys(state.canvas.pieces).length || connections.length !== state.canvas.connections.length;
+            set({
+              canvas: changed ? { ...state.canvas, pieces, connections } : state.canvas,
+              canvasDirty: state.canvasDirty || changed,
+              selection: state.selection.filter((entry) => !pathMatches(entry, path)),
+              excerpts: Object.fromEntries(Object.entries(state.excerpts).filter(([entry]) => !pathMatches(entry, path))),
+            });
+            if (changed) schedule();
+          },
+
+          updatePiece: (path, patch) => mutate((canvas) => canvas.pieces[path] ? {
+            ...canvas, pieces: { ...canvas.pieces, [path]: { ...canvas.pieces[path], ...patch } },
+          } : canvas),
+          addPiece: (path, at) => mutate((canvas) => ({
+            ...canvas,
+            pieces: {
+              ...canvas.pieces,
+              [path]: { x: at?.x ?? 80, y: at?.y ?? 80, ...DEFAULT_PIECE, collapsed: false },
+            },
+          })),
+          removePiece: (path) => mutate((canvas) => {
+            const pieces = { ...canvas.pieces };
+            delete pieces[path];
+            return { ...canvas, pieces, connections: canvas.connections.filter((connection) => connection.from !== path && connection.to !== path) };
+          }),
 
           addConnection: (from, to, label = "") => {
-            const c = get().canvas;
-            if (!c || from === to) return null;
-            const id = c.connections.reduce((m, k) => Math.max(m, k.id), 0) + 1;
-            mutate((cv) => ({ ...cv, connections: [...cv.connections, { id, from, to, label }] }));
+            const canvas = get().canvas;
+            if (!canvas || from === to || !canvas.pieces[from] || !canvas.pieces[to] || label.length > 500) return null;
+            const id = canvas.connections.reduce((max, connection) => Math.max(max, connection.id), 0) + 1;
+            if (!Number.isSafeInteger(id)) return null;
+            mutate((current) => ({ ...current, connections: [...current.connections, { id, from, to, label }] }));
             return id;
           },
-          updateConnection: (id, patch) => mutate((c) => ({ ...c, connections: c.connections.map((k) => (k.id === id ? { ...k, ...patch } : k)) })),
-          removeConnection: (id) => mutate((c) => ({ ...c, connections: c.connections.filter((k) => k.id !== id) })),
+          updateConnection: (id, patch) => mutate((canvas) => ({
+            ...canvas,
+            connections: canvas.connections.map((connection) => connection.id === id ? { ...connection, ...patch } : connection),
+          })),
+          removeConnection: (id) => mutate((canvas) => ({
+            ...canvas, connections: canvas.connections.filter((connection) => connection.id !== id),
+          })),
 
-          setViewState: (pan, zoom) => mutate((c) => ({ ...c, view_state: { pan_x: pan.x, pan_y: pan.y, zoom } })),
+          setViewState: (pan, zoom) => {
+            if (![pan.x, pan.y, zoom].every(Number.isFinite) || zoom <= 0) return;
+            mutate((canvas) => ({ ...canvas, view_state: { pan_x: pan.x, pan_y: pan.y, zoom } }));
+          },
           setSelection: (selection) => set({ selection }),
           setTool: (tool) => set({ tool }),
 
-          /** Single-flight: concurrent callers share one promise; edits made while saving trigger one more pass. */
+          /** Single-flight autosave. The backend creates metadata on the first successful save. */
           flush: () => {
             clearTimeout(timer);
             if (inflight) { rerun = true; return inflight; }
@@ -123,34 +272,63 @@ export const useStructureStore = create<StructureState>()(
                 rerun = false;
                 const { canvas, selectedFolder, canvasDirty } = get();
                 if (!canvas || !selectedFolder || !canvasDirty) break;
-                set({ canvasDirty: false });
-                try { await canvasApi.save(selectedFolder, canvas); }
-                catch (e) { set({ canvasDirty: true }); useNoticesStore.getState().report(e, "canvas-save"); break; }
+
+                const files = new Set(useProjectStore.getState().tree.filter((entry) => entry.kind === "File").map((entry) => entry.path));
+                const cleanCanvas = pruneMissingPieces(canvas, files);
+                if (!validCanvas(cleanCanvas)) {
+                  set({ canvasDirty: true });
+                  useNoticesStore.getState().report(new Error("Canvas metadata failed local validation."), "canvas-validation");
+                  break;
+                }
+                set({ canvas: cleanCanvas, canvasDirty: false });
+                try {
+                  await canvasApi.save(selectedFolder, cleanCanvas);
+                } catch (error) {
+                  set({ canvasDirty: true });
+                  useNoticesStore.getState().report(error, "canvas-save");
+                  break;
+                }
               } while (rerun || get().canvasDirty);
             })().finally(() => { inflight = null; });
             return inflight;
           },
 
           loadExcerpts: async (paths) => {
-            const missing = paths.filter((p) => !get().excerpts[p]);
-            const res = await Promise.allSettled(missing.map((p) => fileApi.read(p)));
+            const missing = paths.filter((path) => !get().excerpts[path]);
+            const results = await Promise.allSettled(missing.map((path) => fileApi.read(path)));
             const next: Record<string, Excerpt> = {};
-            res.forEach((r, i) => {
-              if (r.status === "fulfilled") next[missing[i]] = { title: titleOf(r.value, basename(missing[i])), excerpt: excerptOf(r.value), words: countWords(r.value) };
+            results.forEach((result, index) => {
+              if (result.status === "fulfilled") {
+                next[missing[index]] = {
+                  title: titleOf(result.value, basename(missing[index])),
+                  excerpt: excerptOf(result.value),
+                  words: countWords(result.value),
+                };
+              }
             });
-            set((s) => ({ excerpts: { ...s.excerpts, ...next } }));
+            set((state) => ({ excerpts: { ...state.excerpts, ...next } }));
           },
           patchExcerpt: (path, content) => {
             if (!get().excerpts[path]) return;
-            set((s) => ({ excerpts: { ...s.excerpts, [path]: { title: titleOf(content, basename(path)), excerpt: excerptOf(content), words: countWords(content) } } }));
+            set((state) => ({ excerpts: {
+              ...state.excerpts,
+              [path]: { title: titleOf(content, basename(path)), excerpt: excerptOf(content), words: countWords(content) },
+            } }));
           },
         };
       },
-      { name: "mosaicplus.structure", partialize: (s) => ({ selectedFolder: s.selectedFolder }) },
+      { name: "mosaicplus.structure", partialize: (state) => ({ selectedFolder: state.selectedFolder }) },
     ),
     { name: "structure" },
   ),
 );
 
 onBeforeProjectClose(() => useStructureStore.getState().flush());
-onProjectClosed(() => { clearTimeout(timer); useStructureStore.setState({ selectedFolder: null, canvas: null, canvasDirty: false, selection: [], excerpts: {} }); });
+onProjectClosed(() => {
+  clearTimeout(timer);
+  timer = undefined;
+  inflight = null;
+  rerun = false;
+  knownFiles = [];
+  useStructureStore.setState({ selectedFolder: null, canvas: null, canvasDirty: false, selection: [], excerpts: {} });
+});

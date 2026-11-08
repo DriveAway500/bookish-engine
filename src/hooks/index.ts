@@ -10,3 +10,4 @@ export { useFileOps } from "./useFileOps";
 export { useCanvasActions } from "./useCanvasActions";
 export { usePanelSizes } from "./usePanelSizes";
 export { useParallelVersion } from "./useParallelVersion";
+export { useRestoreVersion } from "./useRestoreVersion";

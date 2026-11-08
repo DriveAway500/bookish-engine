@@ -3,6 +3,7 @@ import { useBookStore, useProjectStore, useUiConfigStore } from "@/state";
 import { MosaicLogo } from "@/shared/ui/misc";
 import { AppLayout } from "./AppLayout";
 import { ProjectPicker } from "@/shared/layout/ProjectPicker";
+import { MosaicBackendError } from "@/backend";
 
 type Phase = "booting" | "ready";
 
@@ -25,7 +26,12 @@ export function Bootstrap() {
           // selectedFolder is persisted by the structure store; StructureDomain restores its canvas.
         } catch (e) {
           useUiConfigStore.getState().setLastProject(null);
-          if (alive) setFailed(`Could not reopen the last project: ${e instanceof Error ? e.message : "unknown error"}`);
+          const message = e instanceof Error ? e.message : "unknown error";
+          if (alive) {
+            setFailed(e instanceof MosaicBackendError && e.code === "NOT_A_PROJECT"
+              ? `The last project folder is no longer a valid project: ${message}`
+              : `Could not reopen the last project: ${message}`);
+          }
         }
       }
       if (alive) setPhase("ready");
@@ -33,7 +39,8 @@ export function Bootstrap() {
     return () => { alive = false; };
   }, []);
 
-  useEffect(() => { if (info) void useBookStore.getState().load(); }, [info?.path]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Depend on the project object, not only its path: reopening the same path creates a new session.
+  useEffect(() => { if (info) void useBookStore.getState().load(); }, [info]);
 
   if (phase === "booting") return <div className="flex h-full items-center justify-center bg-bg"><MosaicLogo size={40} /></div>;
   return info ? <AppLayout /> : <ProjectPicker failed={failed} />;
