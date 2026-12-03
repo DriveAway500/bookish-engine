@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { ChevronRight, FileText, Folder, Link2, MoreHorizontal } from "lucide-react";
+import { ChevronRight, FileText, Folder, Link2 } from "lucide-react";
 import { useProjectStore, useStructureStore, useUiConfigStore } from "@/state";
 import { useCanvasActions, useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
 import { Button } from "@/shared/ui/button";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/shared/ui/menu";
 import { EmptyState, Eyebrow, Spinner } from "@/shared/ui/misc";
 import { clamp } from "@/lib/utils";
 import { isDirectChild, isHidden, isMarkdown, isProjectMetadataPath, segments } from "@/lib/paths";
@@ -35,6 +34,7 @@ export function Canvas() {
   const [selConn, setSelConn] = useState<number | null>(null);
   const [editConn, setEditConn] = useState<number | null>(null);
   const [panning, setPanning] = useState(false);
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const justDragged = useRef(false);
   const autoFitFolder = useRef<string | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
@@ -78,6 +78,7 @@ export function Canvas() {
     if (!el) return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
+      setMenu(null);
       const r = el.getBoundingClientRect();
       if (e.ctrlKey || e.metaKey) zoomAt(e.clientX - r.left, e.clientY - r.top, Math.exp(-e.deltaY * 0.0022));
       else setView((v) => ({ ...v, x: v.x - e.deltaX, y: v.y - e.deltaY }));
@@ -98,6 +99,7 @@ export function Canvas() {
         setEditConn(null);
       }
       if (event.key === "Escape") {
+        setMenu(null);
         useStructureStore.getState().setSelection([]);
         setSelConn(null);
         setEditConn(null);
@@ -106,6 +108,18 @@ export function Canvas() {
     window.addEventListener("keydown", down);
     return () => window.removeEventListener("keydown", down);
   }, [selConn]);
+
+  // close the context menu on any pointer press outside of it (capture phase, so a
+  // background click can still reopen it at the new position afterwards)
+  useEffect(() => {
+    if (!menu) return;
+    const close = (event: PointerEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-context-menu]")) return;
+      setMenu(null);
+    };
+    window.addEventListener("pointerdown", close, true);
+    return () => window.removeEventListener("pointerdown", close, true);
+  }, [menu]);
 
   const toWorld = (cx: number, cy: number) => {
     const rect = surface.current?.getBoundingClientRect();
@@ -183,6 +197,7 @@ export function Canvas() {
     // panning is done only by dragging with the middle mouse button
     if (e.button === 1) {
       e.preventDefault();
+      setMenu(null);
       setPanning(true);
       const sx = e.clientX, sy = e.clientY, origin = view;
       const move = (event: PointerEvent) => setView((v) => ({ ...v, x: origin.x + event.clientX - sx, y: origin.y + event.clientY - sy }));
@@ -195,6 +210,9 @@ export function Canvas() {
       window.addEventListener("pointermove", move);
       window.addEventListener("pointerup", up);
       window.addEventListener("pointercancel", up);
+    } else if (e.button === 2) {
+      // right click on the empty background opens the canvas menu
+      setMenu({ x: e.clientX, y: e.clientY });
     } else if (selection.length) useStructureStore.getState().setSelection([]);
   };
 
@@ -233,14 +251,6 @@ export function Canvas() {
           <span title="Connect the two selected pieces">
             <Button variant="ghost" size="icon" disabled={selection.length !== 2} onClick={connect} aria-label="Connect selected pieces"><Link2 size={15} /></Button>
           </span>
-          <Menu>
-            <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="Canvas actions"><MoreHorizontal size={15} /></Button></MenuTrigger>
-            <MenuContent align="end">
-              {canvas && !loading && <MenuItem onSelect={() => { const p = toWorld((surface.current?.getBoundingClientRect().left ?? 0) + size.w / 2 - 130, (surface.current?.getBoundingClientRect().top ?? 0) + size.h / 2 - 80); void createPieceAt(p); }}>Add piece</MenuItem>}
-              <MenuItem onSelect={fit}>Fit to screen</MenuItem>
-              <MenuItem onSelect={() => void useStructureStore.getState().reloadCanvas()}>Reload canvas</MenuItem>
-            </MenuContent>
-          </Menu>
         </div>
       </div>
 
@@ -257,7 +267,8 @@ export function Canvas() {
           className="canvas-dots relative flex-1 overflow-hidden"
           style={{ backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`, backgroundPosition: `${view.x}px ${view.y}px`, cursor: panning ? "grabbing" : "default" }}
           onPointerDown={onBgPointerDown}
-          onDoubleClick={(e) => { if (!(e.target instanceof Element) || !e.target.closest("[data-piece],[data-label],[data-canvas-ui],[data-connection]")) void createPieceAt(toWorld(e.clientX, e.clientY)); }}
+          onContextMenu={(e) => { if (!(e.target instanceof Element) || !e.target.closest("[data-piece],[data-label],[data-connection]")) e.preventDefault(); }}
+          onDoubleClick={(e) => { if (!(e.target instanceof Element) || !e.target.closest("[data-piece],[data-label],[data-canvas-ui],[data-connection]")) { setMenu(null); void createPieceAt(toWorld(e.clientX, e.clientY)); } }}
           onDragOver={(event) => {
             if (event.target instanceof Element && event.target.closest("[data-canvas-ui]")) return;
             if (event.dataTransfer.types.includes(CANVAS_DRAG_MIME)) event.preventDefault();
@@ -300,6 +311,33 @@ export function Canvas() {
             })}
           </div>
 
+          {menu && (
+            <div
+              data-canvas-ui
+              data-context-menu
+              role="menu"
+              className="fixed z-50 min-w-[160px] rounded-card border border-border bg-card p-1 text-[13px] shadow-md"
+              style={{ left: Math.min(menu.x, window.innerWidth - 176), top: Math.min(menu.y, window.innerHeight - 120) }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+            >
+              {([
+                !loading && { label: "Add piece", run: () => void createPieceAt(toWorld(menu.x, menu.y)) },
+                { label: "Fit to screen", run: fit },
+                { label: "Reload canvas", run: () => void useStructureStore.getState().reloadCanvas() },
+              ] as const).map((item) => item && (
+                <button
+                  key={item.label}
+                  type="button"
+                  role="menuitem"
+                  className="block w-full rounded px-2.5 py-1.5 text-left hover:bg-hover"
+                  onClick={() => { setMenu(null); item.run(); }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          )}
           <MiniMap
             bounds={bounds}
             pieces={pieceRects}
