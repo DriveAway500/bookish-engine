@@ -137,12 +137,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "file:/home/polishtp/Downloads/project_store Developer Documentation.md",
+                "file": "2026-12-03.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "project_store Developer Documentation"
+              "title": "2026-12-03"
             }
           }
         ],
@@ -208,8 +208,7 @@
       }
     ],
     "direction": "horizontal",
-    "width": 200,
-    "collapsed": true
+    "width": 200
   },
   "right": {
     "id": "6671efe9c883d29d",
@@ -316,6 +315,7 @@
   },
   "active": "51b282d34387249c",
   "lastOpenFiles": [
+    "2026-12-03.md",
     "About Mosaic.md",
     "Frontend/Docs/Front-Doc.md",
     "Frontend/UI Detail.md",

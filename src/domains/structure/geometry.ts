@@ -1,6 +1,8 @@
 import type { PieceLayout } from "@/state";
 
 export const HEADER_H = 38;
+export const MIN_Z = 0.25;
+export const MAX_Z = 2;
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Pt { x: number; y: number }
 
@@ -8,11 +10,15 @@ export const effectiveRect = (l: PieceLayout, dx = 0, dy = 0): Rect => ({ x: l.x
 
 export interface Link { d: string; mid: Pt; end: Pt; angle: number }
 
-/** Anchors on the facing sides of two rects; returns an SVG path and the label midpoint. */
+/** Anchors on the most separated axis of two rects; returns an SVG path and label midpoint. */
 export function link(a: Rect, b: Rect, straight: boolean): Link {
   const ac = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
   const bc = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
-  const horizontal = Math.abs(bc.x - ac.x) * 0.6 > Math.abs(bc.y - ac.y) || (a.x + a.w < b.x || b.x + b.w < a.x);
+  const dx = Math.abs(bc.x - ac.x);
+  const dy = Math.abs(bc.y - ac.y);
+  const gapX = Math.max(0, b.x - (a.x + a.w), a.x - (b.x + b.w));
+  const gapY = Math.max(0, b.y - (a.y + a.h), a.y - (b.y + b.h));
+  const horizontal = gapX === gapY ? dx >= dy : gapX > gapY;
   let p0: Pt, p3: Pt, c1: Pt, c2: Pt;
   if (horizontal) {
     const right = bc.x >= ac.x;

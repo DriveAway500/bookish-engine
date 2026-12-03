@@ -1,6 +1,6 @@
 import { useDraggable } from "@dnd-kit/core";
 import { ChevronDown, FileText, MoreHorizontal } from "lucide-react";
-import type { MouseEvent as RMouseEvent } from "react";
+import type { KeyboardEvent, MouseEvent as RMouseEvent } from "react";
 import { useStructureStore, useUiConfigStore, type Excerpt, type PieceLayout } from "@/state";
 import { useFileOps, useOpenFile } from "@/hooks";
 import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrigger, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/shared/ui/menu";
@@ -33,8 +33,12 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
   const openFile = useOpenFile();
   const ops = useFileOps();
   const update = useStructureStore((s) => s.updatePiece);
-  const compact = zoom < 0.6; // semantic zoom: titles only
+  const compact = zoom < 0.6;
   const h = layout.collapsed ? HEADER_H : layout.h;
+  const fileName = basename(path);
+  const fileStem = fileName.replace(/\.[^.]+$/, "");
+  const documentTitle = excerpt?.title?.trim() ?? "";
+  const showDocumentTitle = Boolean(documentTitle) && documentTitle.toLocaleLowerCase() !== fileStem.toLocaleLowerCase() && documentTitle.toLocaleLowerCase() !== fileName.toLocaleLowerCase();
 
   const startResize = (corner: Corner) => (e: React.PointerEvent) => {
     e.stopPropagation(); e.preventDefault();
@@ -45,9 +49,14 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
       const w = Math.max(MIN_W, o.w + (west ? -dx : dx)), hh = Math.max(MIN_H, o.h + (north ? -dy : dy));
       update(path, { w, h: hh, x: west ? o.x + (o.w - w) : o.x, y: north ? o.y + (o.h - hh) : o.y });
     };
-    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+    };
     window.addEventListener("pointermove", move);
     window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
   };
 
   const actions = [
@@ -56,8 +65,30 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
     { label: layout.collapsed ? "Expand" : "Collapse", run: () => update(path, { collapsed: !layout.collapsed }) },
     { label: "View history", run: () => void ops.viewHistory(path) },
   ];
-  const setColor = (v: string | null) => useUiConfigStore.getState().setPieceColor(path, v);
+  const setColor = (value: string | null) => useUiConfigStore.getState().setPieceColor(path, value);
   const remove = () => useStructureStore.getState().removePiece(path);
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      onSelect(path, event.metaKey || event.ctrlKey);
+      return;
+    }
+    if (!selected || !["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.key)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const step = event.shiftKey ? 10 : 1;
+    const dx = event.key === "ArrowLeft" ? -step : event.key === "ArrowRight" ? step : 0;
+    const dy = event.key === "ArrowUp" ? -step : event.key === "ArrowDown" ? step : 0;
+    const state = useStructureStore.getState();
+    const group = state.selection.includes(path) ? state.selection : [path];
+    for (const piecePath of group) {
+      const current = state.canvas?.pieces[piecePath];
+      if (current) state.updatePiece(piecePath, { x: current.x + dx, y: current.y + dy });
+    }
+  };
 
   return (
     <ContextMenu>
@@ -67,31 +98,34 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
           {...attributes}
           {...listeners}
           role="button"
+          tabIndex={0}
+          aria-pressed={selected}
           data-piece
-          aria-label={`${basename(path)}${selected ? " (selected)" : ""}`}
-          onClick={(e: RMouseEvent) => onSelect(path, e.metaKey || e.ctrlKey)}
+          aria-label={`${fileName}${selected ? " (selected)" : ""}`}
+          onClick={(event: RMouseEvent) => onSelect(path, event.metaKey || event.ctrlKey)}
+          onKeyDown={handleKeyDown}
           style={{ left: layout.x + (offset?.dx ?? 0), top: layout.y + (offset?.dy ?? 0), width: layout.w, height: h, background: cardBg(color) }}
           className={cn(
-            "group absolute flex cursor-grab touch-none select-none flex-col overflow-hidden rounded-[8px] border bg-card shadow-[0_1px_2px_rgba(40,50,40,.06)] transition-shadow duration-150 active:cursor-grabbing",
+            "group absolute flex cursor-grab touch-none select-none flex-col overflow-hidden rounded-[8px] border bg-card shadow-[0_1px_2px_rgba(40,50,40,.06)] transition-shadow duration-150 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
             selected ? "z-10 border-[1.5px] border-accent shadow-[0_4px_14px_rgba(40,60,45,.14)]" : "border-border",
           )}
         >
           <div className="flex h-[38px] shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
             <FileText size={13} className="shrink-0 text-accent" />
-            <span className="truncate text-fg">{basename(path)}</span>
+            <span title={path} className="truncate text-fg">{fileName}</span>
             <span className="ml-auto flex items-center gap-1.5">
               {unversioned && <StatusDot tone="amber" title="Changes not yet in a version" />}
               {layout.collapsed ? (
-                <button onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); update(path, { collapsed: false }); }} aria-label="Expand piece" className="text-muted hover:text-fg"><ChevronDown size={14} /></button>
+                <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); update(path, { collapsed: false }); }} aria-label="Expand piece" className="text-muted hover:text-fg"><ChevronDown size={14} /></button>
               ) : (
                 <Menu>
                   <MenuTrigger asChild>
-                    <button onPointerDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()} aria-label="Piece actions" className="rounded text-muted hover:text-fg"><MoreHorizontal size={15} /></button>
+                    <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => event.stopPropagation()} aria-label="Piece actions" className="rounded text-muted hover:text-fg"><MoreHorizontal size={15} /></button>
                   </MenuTrigger>
                   <MenuContent align="end">
-                    {actions.map((a) => <MenuItem key={a.label} onSelect={a.run}>{a.label}</MenuItem>)}
+                    {actions.map((action) => <MenuItem key={action.label} onSelect={action.run}>{action.label}</MenuItem>)}
                     <MenuSeparator />
-                    {PIECE_COLORS.map((c) => <MenuItem key={c.key} onSelect={() => setColor(c.value)}><span className="h-2.5 w-2.5 rounded-full border border-border" style={{ background: c.value ?? "var(--card)" }} />{c.label}</MenuItem>)}
+                    {PIECE_COLORS.map((pieceColor) => <MenuItem key={pieceColor.key} onSelect={() => setColor(pieceColor.value)}><span className="h-2.5 w-2.5 rounded-full border border-border" style={{ background: pieceColor.value ?? "var(--card)" }} />{pieceColor.label}</MenuItem>)}
                     <MenuSeparator />
                     <MenuItem danger onSelect={remove}>Remove from canvas</MenuItem>
                   </MenuContent>
@@ -102,24 +136,33 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
 
           {!layout.collapsed && (
             <div className="min-h-0 flex-1 overflow-hidden px-4 pb-3 pt-3.5">
-              <h3 className={cn("font-serif font-medium leading-snug", compact ? "text-[26px]" : "text-[21px]")}>{excerpt?.title ?? basename(path)}</h3>
-              {!compact && <p className="mt-2.5 line-clamp-4 font-serif text-[13px] leading-[1.7] text-muted">{excerpt?.excerpt ?? "Empty file"}</p>}
+              {showDocumentTitle && <h3 className={cn("font-serif font-medium leading-snug", compact ? "text-[26px]" : "text-[21px]")}>{documentTitle}</h3>}
+              {!compact && (!excerpt ? (
+                <div role="status" aria-label="Loading preview" className="mt-2.5 space-y-2.5">
+                  <span className="block h-2.5 w-4/5 animate-pulse rounded bg-hover" />
+                  <span className="block h-2.5 w-full animate-pulse rounded bg-hover" />
+                  <span className="block h-2.5 w-3/5 animate-pulse rounded bg-hover" />
+                </div>
+              ) : (
+                <p className={cn("font-serif text-[13px] leading-[1.7] text-muted", showDocumentTitle ? "mt-2.5" : "mt-0", "line-clamp-4")}>
+                  {excerpt.excerpt?.trim() || "Empty file"}
+                </p>
+              ))}
             </div>
           )}
 
-          {selected && !layout.collapsed && (Object.keys(CORNERS) as Corner[]).map((c) => (
-            <span key={c} onPointerDown={startResize(c)} className={cn("absolute h-2.5 w-2.5 rounded-[2px] border border-accent bg-card", CORNERS[c])} />
+          {selected && !layout.collapsed && (Object.keys(CORNERS) as Corner[]).map((corner) => (
+            <span key={corner} onPointerDown={startResize(corner)} className={cn("absolute h-2.5 w-2.5 rounded-[2px] border border-accent bg-card", CORNERS[corner])} />
           ))}
         </div>
       </ContextTrigger>
       <ContextContent>
-        {actions.map((a) => <ContextItem key={a.label} onSelect={a.run}>{a.label}</ContextItem>)}
+        {actions.map((action) => <ContextItem key={action.label} onSelect={action.run}>{action.label}</ContextItem>)}
         <ContextSeparator />
-        {PIECE_COLORS.map((c) => <ContextItem key={c.key} onSelect={() => setColor(c.value)}><span className="h-2.5 w-2.5 rounded-full border border-border" style={{ background: c.value ?? "var(--card)" }} />{c.label}</ContextItem>)}
+        {PIECE_COLORS.map((pieceColor) => <ContextItem key={pieceColor.key} onSelect={() => setColor(pieceColor.value)}><span className="h-2.5 w-2.5 rounded-full border border-border" style={{ background: pieceColor.value ?? "var(--card)" }} />{pieceColor.label}</ContextItem>)}
         <ContextSeparator />
         <ContextItem danger onSelect={remove}>Remove from canvas</ContextItem>
       </ContextContent>
     </ContextMenu>
   );
 }
-
