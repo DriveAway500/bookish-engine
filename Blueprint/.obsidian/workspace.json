@@ -130,9 +130,23 @@
               "icon": "lucide-file",
               "title": "Backend-Doc"
             }
+          },
+          {
+            "id": "51b282d34387249c",
+            "type": "leaf",
+            "state": {
+              "type": "markdown",
+              "state": {
+                "file": "file:/home/polishtp/Downloads/project_store Developer Documentation.md",
+                "mode": "source",
+                "source": false
+              },
+              "icon": "lucide-file",
+              "title": "project_store Developer Documentation"
+            }
           }
         ],
-        "currentTab": 8
+        "currentTab": 9
       }
     ],
     "direction": "vertical"
@@ -300,7 +314,7 @@
       "bases:Create new base": false
     }
   },
-  "active": "5c16079b1138a867",
+  "active": "51b282d34387249c",
   "lastOpenFiles": [
     "About Mosaic.md",
     "Frontend/Docs/Front-Doc.md",

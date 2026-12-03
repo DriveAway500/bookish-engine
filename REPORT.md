@@ -1,29 +1,27 @@
-# Relatório de bugs e problemas
+# Books Reading Order Does Not Follow the Structure Graph
 
-## Conclusão principal: build frontend bloqueado
+## Finding
 
-O problema confirmado está no typecheck executado antes do Vite. O script `build` em [package.json](package.json) executa `tsc --noEmit && vite build`. A configuração em [vite.config.ts](vite.config.ts) define o alias `@` para `src`, mas [tsconfig.json](tsconfig.json) não declara `baseUrl`/`paths` para o TypeScript. Como resultado, o `tsc` não resolve imports usados por quase todo o frontend (`@/state`, `@/app/App`, `@/backend`, entre outros) e encerra o comando antes que o `vite build` seja chamado.
+The automatic reading order is missing because the Books domain and the Structure canvas use separate sources of truth, and the export request from Books explicitly bypasses the backend's graph-ordering path. The graph algorithm itself is implemented; it is not connected to the Books reading list.
 
-**Evidência:** `npm run build` falhou no `tsc --noEmit`. O log contém erros `TS2307` de módulos `@/...` não resolvidos, além de erros derivados de membros e parâmetros sem tipo. Como [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json) configura `beforeBuildCommand` como `npm run build`, o build normal do Tauri fica bloqueado nessa etapa e não atualiza/empacota o frontend por esse fluxo.
+## Evidence
 
-**Isolamento:** `npx vite build` concluiu e gerou `dist/index.html`, CSS e JavaScript. Isso confirma que o Vite resolve os imports e transforma os assets quando o typecheck é ignorado. O bundle JavaScript tem cerca de 1,06 MB e produz um aviso de chunk grande; é um ponto de desempenho, não a causa da ausência da interface.
+- [src/state/book.ts](src/state/book.ts#L93) initializes the reading order from `book.json`. If the file is absent or invalid, the store sets `readingOrder` to an empty array instead of deriving an order from canvas metadata. Its add, remove, and move actions modify this list directly, and writes persist it back to `book.json`.
+- [src/domains/book/ReadingOrder.tsx](src/domains/book/ReadingOrder.tsx#L14) renders only `useBookStore.readingOrder`. Adding a file appends it to this list; drag-and-drop manually changes its order. It does not read the Structure store.
+- [src/state/structure.ts](src/state/structure.ts#L246) stores canvas connections separately as `from` and `to` paths. Project/bootstrap and external-change flows reload the book and canvas independently; there is no synchronization that derives or updates the Books list from those connections.
+- [src/state/book.ts](src/state/book.ts#L194) exports with `source: { type: "explicit_order", paths: readingOrder }`. In [src-tauri/src/modules/export/order.rs](src-tauri/src/modules/export/order.rs#L38), the `ExplicitOrder` branch preserves the supplied path sequence. The configured ordering strategy is used only for the `Folder` branch, so the `Connections` ordering is never consulted for an export initiated from Books.
+- The backend does already resolve a folder's graph order: [src-tauri/src/modules/export/order.rs](src-tauri/src/modules/export/order.rs#L60) uses topological ordering over canvas connections, with `(y, x, path)` as the tie-breaker. The connection schema describes arrows between pieces, and the export ordering contract says arrows mean “next.”
+- Backend tests cover both behaviors: [src-tauri/src/modules/export/tests.rs](src-tauri/src/modules/export/tests.rs#L114) checks that connection arrows control order, while [src-tauri/src/modules/export/tests.rs](src-tauri/src/modules/export/tests.rs#L204) checks that explicit order is preserved. These tests pass, but do not cover integration between Structure and Books.
 
-**Correção a considerar:** declarar no `tsconfig.json` o mesmo alias que já existe no Vite, por exemplo `baseUrl: "."` e `paths: { "@/*": ["src/*"] }`, e então rodar novamente `npm run build`. O relatório não aplica essa correção.
+## Root Cause
 
-**Distinção importante:** a falha observada é um build que termina antes de empacotar a aplicação. Se um binário anterior chega a abrir uma janela completamente branca, esse sintoma ainda precisará ser verificado no WebView depois de corrigido o build; não encontrei, na inicialização React ou no código Rust de entrada, uma falha que explique por si só o primeiro render.
+Books treats `book.json` as the authoritative, manually maintained sequence. Structure treats canvas metadata as authoritative for graph connections. No code converts the canvas graph into `readingOrder`, and the export API selects the explicit-order mode that deliberately avoids graph resolution. As a result, a new project starts with an empty Books list and the user must add and order files manually, even if the Structure graph already expresses the intended sequence.
 
-## Outros bugs confirmados
+## Suggested Direction
 
-1. **Alta: plugins nativos não configurados.** [src/platform/dialog.ts](src/platform/dialog.ts) chama `@tauri-apps/plugin-dialog`, mas não há `tauri-plugin-dialog` nas dependências Rust de [src-tauri/Cargo.toml](src-tauri/Cargo.toml), nem permissão `dialog` em [src-tauri/capabilities/default.json](src-tauri/capabilities/default.json). O plugin `opener` está como dependência, mas [src-tauri/src/lib.rs](src-tauri/src/lib.rs) não o registra com `.plugin(tauri_plugin_opener::init())`. Abrir/criar/clonar projeto e abrir/revelar caminhos podem falhar quando acionados. **Não impede o render inicial.**
+Define how graph-derived order should interact with a user-curated order. If Books should always reflect the current graph, derive its list from the selected canvas and refresh it when connections change. If manual edits should remain supported, use graph order to initialize or refresh the list under an explicit policy, then preserve intentional user overrides. In either design, the Books export must not pass a stale explicit list when graph ordering is intended.
 
-2. **Alta: clone indisponível na tela inicial.** [src/state/project.ts](src/state/project.ts) chama `gitApi.clone` antes de abrir o projeto clonado. O handler [src-tauri/src/modules/ipc/commands/git.rs](src-tauri/src/modules/ipc/commands/git.rs) chama `require_project()` antes de clonar, mas nesse fluxo ainda não existe projeto aberto; a operação falha antes de iniciar o clone.
+## Validation
 
-3. **Alta: checkout paralelo tenta criar o worktree duas vezes.** [src-tauri/src/modules/git/git2_impl.rs](src-tauri/src/modules/git/git2_impl.rs) chama `repo.worktree(name, dest, ...)` duas vezes seguidas com o mesmo nome e destino. A segunda tentativa pode retornar erro após a primeira já ter criado o worktree, fazendo a operação parecer falha mesmo com o diretório criado.
-
-4. **Média: criar pasta não cria o diretório pai no disco.** [src/state/project.ts](src/state/project.ts) implementa `createFolder` criando `untitled.md` dentro da pasta. O backend enfileira a escrita, e [src-tauri/src/modules/persist/worker.rs](src-tauri/src/modules/persist/worker.rs) chama `write_atomic`; essa função cria o arquivo temporário dentro do pai em [src-tauri/src/modules/fs/atomic.rs](src-tauri/src/modules/fs/atomic.rs), mas não cria o diretório pai. Em uma pasta nova, a persistência falha porque o caminho ainda não existe.
-
-## Escopo e validação
-
-- Revisados os pontos de entrada, bootstrap, stores, integração IPC e configuração de build do frontend, além do código em `src-tauri/src`.
-- Executados `npm run build` e `npx vite build` como verificações de compilação; nenhum teste foi executado.
-- `npm run build` falhou no typecheck; `npx vite build` passou isoladamente. Não foi executado build Rust/Tauri nem validada uma janela já empacotada.
+- `cargo test --lib modules::export::tests` from `src-tauri`: passed, 15 tests.
+- No application code was changed as part of this investigation.
