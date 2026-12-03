@@ -7,7 +7,7 @@ import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrig
 import { StatusDot } from "@/shared/ui/misc";
 import { basename } from "@/lib/paths";
 import { cn } from "@/lib/utils";
-import { HEADER_H, PIECE_COLORS, cardBg } from "./geometry";
+import { HEADER_H, PIECE_COLORS, cardBg, type Side } from "./geometry";
 
 interface Props {
   path: string;
@@ -19,21 +19,36 @@ interface Props {
   unversioned: boolean;
   offset?: { dx: number; dy: number };
   onSelect: (path: string, multi: boolean) => void;
+  /** A connection drag is in progress somewhere on the canvas (dots show on every piece). */
+  linking: boolean;
+  /** The connection drag is currently hovering this piece. */
+  linkTarget: boolean;
+  onConnectStart: (path: string, side: Side, event: React.PointerEvent) => void;
 }
 
 const MIN_W = 168, MIN_H = 96;
+const SIDES: Side[] = ["top", "right", "bottom", "left"];
+const SIDE_POS: Record<Side, string> = {
+  top: "left-1/2 top-0 -translate-x-1/2 -translate-y-1/2",
+  right: "left-full top-1/2 -translate-x-1/2 -translate-y-1/2",
+  bottom: "left-1/2 top-full -translate-x-1/2 -translate-y-1/2",
+  left: "left-0 top-1/2 -translate-x-1/2 -translate-y-1/2",
+};
 type Corner = "nw" | "ne" | "sw" | "se";
 const CORNERS: Record<Corner, string> = {
   nw: "-left-1 -top-1 cursor-nwse-resize", ne: "-right-1 -top-1 cursor-nesw-resize",
   sw: "-left-1 -bottom-1 cursor-nesw-resize", se: "-right-1 -bottom-1 cursor-nwse-resize",
 };
 
-export function Piece({ path, layout, zoom, selected, excerpt, color, unversioned, offset, onSelect }: Props) {
+export function Piece({ path, layout, zoom, selected, excerpt, color, unversioned, offset, onSelect, linking, linkTarget, onConnectStart }: Props) {
   const { attributes, listeners, setNodeRef } = useDraggable({ id: path });
   const openFile = useOpenFile();
   const ops = useFileOps();
   const update = useStructureStore((s) => s.updatePiece);
   const compact = zoom < 0.6;
+  // keep the dots a usable size on screen regardless of zoom
+  const dot = Math.min(24, Math.max(8, 10 / zoom));
+  const hit = dot + 10;
   const h = layout.collapsed ? HEADER_H : layout.h;
   const fileName = basename(path);
   const fileStem = fileName.replace(/\.[^.]+$/, "");
@@ -101,15 +116,18 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
           tabIndex={0}
           aria-pressed={selected}
           data-piece
+          data-piece-path={path}
           aria-label={`${fileName}${selected ? " (selected)" : ""}`}
           onClick={(event: RMouseEvent) => onSelect(path, event.metaKey || event.ctrlKey)}
           onKeyDown={handleKeyDown}
           style={{ left: layout.x + (offset?.dx ?? 0), top: layout.y + (offset?.dy ?? 0), width: layout.w, height: h, background: cardBg(color) }}
           className={cn(
-            "group absolute flex cursor-grab touch-none select-none flex-col overflow-hidden rounded-[8px] border bg-card shadow-[0_1px_2px_rgba(40,50,40,.06)] transition-shadow duration-150 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
+            "group absolute flex cursor-grab touch-none select-none flex-col rounded-[8px] border bg-card shadow-[0_1px_2px_rgba(40,50,40,.06)] transition-shadow duration-150 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
             selected ? "z-10 border-[1.5px] border-accent shadow-[0_4px_14px_rgba(40,60,45,.14)]" : "border-border",
+            linkTarget && "ring-2 ring-accent",
           )}
         >
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[7px]">
           <div className="flex h-[38px] shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
             <FileText size={13} className="shrink-0 text-accent" />
             <span title={path} className="truncate text-fg">{fileName}</span>
@@ -150,6 +168,26 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
               ))}
             </div>
           )}
+
+          </div>
+
+          {SIDES.map((side) => (
+            <span
+              key={side}
+              data-connect-handle
+              aria-hidden="true"
+              onPointerDown={(event) => { event.stopPropagation(); event.preventDefault(); onConnectStart(path, side, event); }}
+              onClick={(event) => event.stopPropagation()}
+              style={{ width: hit, height: hit }}
+              className={cn(
+                "absolute z-20 flex cursor-crosshair items-center justify-center transition-opacity duration-100",
+                SIDE_POS[side],
+                selected || linking ? "opacity-100" : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100",
+              )}
+            >
+              <span style={{ width: dot, height: dot }} className="rounded-full border-[1.5px] border-accent bg-card transition-transform hover:scale-125" />
+            </span>
+          ))}
 
           {selected && !layout.collapsed && (Object.keys(CORNERS) as Corner[]).map((corner) => (
             <span key={corner} onPointerDown={startResize(corner)} className={cn("absolute h-2.5 w-2.5 rounded-[2px] border border-accent bg-card", CORNERS[corner])} />

@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { ChevronRight, FileText, Folder, Link2 } from "lucide-react";
+import { ChevronRight, FileText, Folder } from "lucide-react";
 import { useProjectStore, useStructureStore, useUiConfigStore } from "@/state";
 import { useCanvasActions, useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
 import { Button } from "@/shared/ui/button";
-import { EmptyState, Eyebrow, Spinner } from "@/shared/ui/misc";
+import { EmptyState, Spinner } from "@/shared/ui/misc";
 import { clamp } from "@/lib/utils";
 import { isDirectChild, isHidden, isMarkdown, isProjectMetadataPath, segments } from "@/lib/paths";
 import { Piece } from "./Piece";
 import { ConnectionArrow, ConnectionLabel } from "./Connection";
 import { CanvasToolbar } from "./CanvasToolbar";
-import { effectiveRect, MAX_Z, MIN_Z, type Rect } from "./geometry";
+import { effectiveRect, MAX_Z, MIN_Z, sidePoint, type Rect, type Side } from "./geometry";
 
 export const CANVAS_DRAG_MIME = "application/x-mosaic-path";
 
@@ -34,8 +34,11 @@ export function Canvas() {
   const [selConn, setSelConn] = useState<number | null>(null);
   const [editConn, setEditConn] = useState<number | null>(null);
   const [panning, setPanning] = useState(false);
+  const [linking, setLinking] = useState<{ from: string; side: Side; x: number; y: number; target: string | null } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const justDragged = useRef(false);
+  const viewRef = useRef(view);
+  viewRef.current = view;
   const autoFitFolder = useRef<string | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const hasSurface = Boolean(canvas && Object.keys(canvas.pieces).length > 0);
@@ -216,17 +219,46 @@ export function Canvas() {
     } else if (selection.length) useStructureStore.getState().setSelection([]);
   };
 
-  const connect = () => {
-    if (selection.length !== 2) return;
-    const id = useStructureStore.getState().addConnection(selection[0], selection[1], "");
-    if (id !== null) { setSelConn(id); setEditConn(id); }
+  // drag from a piece's side dot to another piece to create a connection
+  const startLink = (from: string, side: Side, e: React.PointerEvent) => {
+    setMenu(null);
+    setSelConn(null);
+    setEditConn(null);
+    const world = (cx: number, cy: number) => {
+      const r = surface.current?.getBoundingClientRect();
+      const v = viewRef.current;
+      return { x: (cx - (r?.left ?? 0) - v.x) / v.zoom, y: (cy - (r?.top ?? 0) - v.y) / v.zoom };
+    };
+    const hit = (cx: number, cy: number) => {
+      const path = document.elementFromPoint(cx, cy)?.closest("[data-piece]")?.getAttribute("data-piece-path") ?? null;
+      return path && path !== from ? path : null;
+    };
+    const state = (cx: number, cy: number) => ({ from, side, ...world(cx, cy), target: hit(cx, cy) });
+    const move = (ev: PointerEvent) => setLinking(state(ev.clientX, ev.clientY));
+    const stop = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", cancel);
+      setLinking(null);
+    };
+    const up = (ev: PointerEvent) => {
+      const target = hit(ev.clientX, ev.clientY);
+      stop();
+      if (!target) return;
+      const id = useStructureStore.getState().addConnection(from, target, "");
+      if (id !== null) { setSelConn(id); setEditConn(id); }
+    };
+    const cancel = () => stop();
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", cancel);
+    setLinking(state(e.clientX, e.clientY));
   };
 
   if (folder === null) return <EmptyState title="Select a folder to view its canvas" className="canvas-dots" />;
   if (folder === "") return <ProjectRootFiles />;
 
   const crumbs = segments(folder);
-  const folderTitle = (crumbs[crumbs.length - 1] ?? "project").replace(/[-_]/g, " ").toUpperCase();
 
   return (
     <div className="flex h-full min-w-0 flex-col bg-bg">
@@ -248,9 +280,6 @@ export function Canvas() {
         </nav>
         <div className="flex items-center gap-0.5">
           {loading && <Spinner className="mr-2" />}
-          <span title="Connect the two selected pieces">
-            <Button variant="ghost" size="icon" disabled={selection.length !== 2} onClick={connect} aria-label="Connect selected pieces"><Link2 size={15} /></Button>
-          </span>
         </div>
       </div>
 
@@ -265,7 +294,7 @@ export function Canvas() {
         <div
           ref={surface}
           className="canvas-dots relative flex-1 overflow-hidden"
-          style={{ backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`, backgroundPosition: `${view.x}px ${view.y}px`, cursor: panning ? "grabbing" : "default" }}
+          style={{ backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`, backgroundPosition: `${view.x}px ${view.y}px`, cursor: panning ? "grabbing" : linking ? "crosshair" : "default" }}
           onPointerDown={onBgPointerDown}
           onContextMenu={(e) => { if (!(e.target instanceof Element) || !e.target.closest("[data-piece],[data-label],[data-connection]")) e.preventDefault(); }}
           onDoubleClick={(e) => { if (!(e.target instanceof Element) || !e.target.closest("[data-piece],[data-label],[data-canvas-ui],[data-connection]")) { setMenu(null); void createPieceAt(toWorld(e.clientX, e.clientY)); } }}
@@ -283,14 +312,18 @@ export function Canvas() {
             }
           }}
         >
-          <Eyebrow className="pointer-events-none absolute left-8 top-8 max-w-[40ch] truncate">{folderTitle}</Eyebrow>
-
           <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
             <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1" role="group" aria-label="Canvas connections">
               {canvas.connections.map((c) => {
                 const a = rectOf(c.from), b = rectOf(c.to);
                 return a && b ? <ConnectionArrow key={c.id} conn={c} a={a} b={b} styleKey={`${canvas.folder}:${c.id}`} selected={selConn === c.id} onSelect={setSelConn} onEdit={setEditConn} zoom={view.zoom} /> : null;
               })}
+              {linking && (() => {
+                const r = rectOf(linking.from);
+                if (!r) return null;
+                const p = sidePoint(r, linking.side);
+                return <path d={`M${p.x},${p.y} L${linking.x},${linking.y}`} fill="none" stroke="var(--accent)" strokeWidth={1.5 / view.zoom} strokeDasharray={`${5 / view.zoom} ${4 / view.zoom}`} strokeLinecap="round" />;
+              })()}
             </svg>
 
             <DndContext sensors={sensors} onDragStart={onDragStart} onDragMove={onDragMove} onDragEnd={onDragEnd} onDragCancel={() => setLive(null)}>
@@ -299,6 +332,7 @@ export function Canvas() {
                   key={path} path={path} layout={layout} zoom={view.zoom} selected={selection.includes(path)}
                   excerpt={excerpts[path]} color={pieceColors[path]} unversioned={unversioned.has(path)}
                   offset={offsetFor(path)} onSelect={onSelect}
+                  linking={linking !== null} linkTarget={linking?.target === path} onConnectStart={startLink}
                 />
               ))}
             </DndContext>

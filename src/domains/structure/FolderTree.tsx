@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, LayoutGrid, MoreHorizontal, Plus, Search, X } from "lucide-react";
+import { ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, LayoutGrid, MoreHorizontal, Plus } from "lucide-react";
 import type { KeyboardEvent } from "react";
 import { useEditorStore, useProjectStore, useStructureStore, type DirEntryDto } from "@/state";
 import { useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
@@ -40,19 +40,6 @@ function buildTree(entries: DirEntryDto[]): Node[] {
   return root.children;
 }
 
-function highlightedName(name: string, query: string) {
-  if (!query) return name;
-  const index = name.toLocaleLowerCase().indexOf(query);
-  if (index < 0) return name;
-  return (
-    <>
-      {name.slice(0, index)}
-      <mark className="rounded-sm bg-accent/15 text-inherit">{name.slice(index, index + query.length)}</mark>
-      {name.slice(index + query.length)}
-    </>
-  );
-}
-
 export function FolderTree() {
   const tree = useProjectStore((state) => state.tree);
   const selectedFolder = useStructureStore((state) => state.selectedFolder);
@@ -61,7 +48,6 @@ export function FolderTree() {
   const selectFolder = useSelectFolder();
   const openFile = useOpenFile();
   const ops = useFileOps();
-  const [filter, setFilter] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<NameDialog | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Node | null>(null);
@@ -71,9 +57,6 @@ export function FolderTree() {
   const canvasFolders = useMemo(() => new Set(
     tree.filter((entry) => entry.kind === "File" && isCanvasMetadataPath(entry.path)).map((entry) => dirname(entry.path)),
   ), [tree]);
-  const query = filter.trim().toLocaleLowerCase();
-  const visible = (node: Node): boolean => !query || node.path.toLocaleLowerCase().includes(query) || node.children.some(visible);
-  const hasVisibleNodes = nodes.some(visible);
   const toggle = (path: string) => setCollapsed((state) => {
     const next = new Set(state);
     if (next.has(path)) next.delete(path); else next.add(path);
@@ -146,8 +129,7 @@ export function FolderTree() {
   };
 
   const renderNode = (node: Node, depth: number) => {
-    if (!visible(node)) return null;
-    const open = query ? true : !collapsed.has(node.path);
+    const open = !collapsed.has(node.path);
     const isSelected = node.dir && selectedFolder === node.path;
     const isActive = !node.dir && activePath === node.path;
     const canEdit = !node.dir && isMarkdown(node.path);
@@ -206,7 +188,7 @@ export function FolderTree() {
                 {node.dir
                   ? (open ? <FolderOpen size={14} className="shrink-0 text-muted" /> : <Folder size={14} className="shrink-0 text-muted" />)
                   : canEdit ? <FileText size={14} className="shrink-0 text-muted" /> : <ExternalLink size={14} className="shrink-0 text-muted" />}
-                <span className="truncate">{highlightedName(node.name, query)}</span>
+                <span className="truncate">{node.name}</span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
                   {!node.dir && unversioned.has(node.path) && <StatusDot tone="amber" title="Changes not yet in a version" />}
                   {node.dir && canvasFolders.has(node.path) && <LayoutGrid size={11} className="text-accent" aria-label="Has canvas" />}
@@ -264,17 +246,6 @@ export function FolderTree() {
           </MenuContent>
         </Menu>
       </div>
-      <div className="px-3 pb-2">
-        <div className="relative">
-          <Search size={13} className="absolute left-2.5 top-[9px] text-faint" aria-hidden="true" />
-          <Input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Filter files..." className="h-8 bg-field pl-8 pr-8 text-[12.5px]" aria-label="Filter files" />
-          {filter && (
-            <button type="button" onClick={() => setFilter("")} aria-label="Clear filter" title="Clear filter" className="absolute right-2 top-1.5 rounded p-0.5 text-muted hover:bg-hover hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent">
-              <X size={13} />
-            </button>
-          )}
-        </div>
-      </div>
       <ul role="tree" aria-label="Project files" className="scroll-y min-h-0 flex-1 px-2 pb-3">
         <li role="none">
           <button
@@ -294,8 +265,7 @@ export function FolderTree() {
           </button>
         </li>
         {nodes.map((node) => renderNode(node, 0))}
-        {query && !hasVisibleNodes && <li role="none" className="px-3 py-6 text-center text-xs text-muted">No files match “{filter.trim()}”.</li>}
-        {!query && nodes.length === 0 && <li role="none" className="px-3 py-6 text-center text-muted">This project has no visible files yet.</li>}
+        {nodes.length === 0 && <li role="none" className="px-3 py-6 text-center text-muted">This project has no visible files yet.</li>}
       </ul>
       <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 text-[10px] text-muted">
       </div>

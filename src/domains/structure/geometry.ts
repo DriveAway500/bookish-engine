@@ -5,6 +5,14 @@ export const MIN_Z = 0.25;
 export const MAX_Z = 2;
 export interface Rect { x: number; y: number; w: number; h: number }
 export interface Pt { x: number; y: number }
+export type Side = "top" | "right" | "bottom" | "left";
+
+/** Midpoint of one side of a rect (where its connection dot sits). */
+export const sidePoint = (r: Rect, side: Side): Pt =>
+  side === "top" ? { x: r.x + r.w / 2, y: r.y }
+  : side === "bottom" ? { x: r.x + r.w / 2, y: r.y + r.h }
+  : side === "left" ? { x: r.x, y: r.y + r.h / 2 }
+  : { x: r.x + r.w, y: r.y + r.h / 2 };
 
 export const effectiveRect = (l: PieceLayout, dx = 0, dy = 0): Rect => ({ x: l.x + dx, y: l.y + dy, w: l.w, h: l.collapsed ? HEADER_H : l.h });
 
