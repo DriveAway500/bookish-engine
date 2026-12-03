@@ -91,6 +91,10 @@ fn order(st: &ProjectState, o: ExportOrdering) -> (Vec<ProjectPath>, Vec<ExportW
     resolve_order(st, &ExportSource::Folder(p("c")), o).expect("order")
 }
 
+fn reading_flow(st: &ProjectState) -> ReadingOrderReport {
+    resolve_reading_flow(st, &p("c")).expect("reading flow")
+}
+
 #[test]
 fn spatial_and_alphabetical_order() {
     let (st, _rx) = canvas_state(
@@ -125,6 +129,158 @@ fn connections_follow_arrows_and_break_ties_by_position() {
     let (o, w) = order(&st, ExportOrdering::Connections);
     assert_eq!(names(&o), ["a.md", "b.md", "c.md"]);
     assert!(w.is_empty());
+}
+
+#[test]
+fn reading_flow_silently_excludes_isolated_pieces() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[
+            ("untitled.md", -160.0, 74.0, "start"),
+            ("untitled2.md", 237.0, 272.0, "middle"),
+            ("untitled-3.md", -128.0, 573.0, "end"),
+            ("untitled-2.md", 314.0, -149.0, "island"),
+        ],
+        &[
+            (1, "untitled.md", "untitled2.md"),
+            (2, "untitled.md", "untitled2.md"),
+            (3, "untitled2.md", "untitled-3.md"),
+        ],
+    );
+    let report = reading_flow(&st);
+    assert_eq!(
+        names(&report.paths),
+        ["untitled.md", "untitled2.md", "untitled-3.md"]
+    );
+    assert!(report.warnings.is_empty());
+    let (export_paths, export_warnings) = order(&st, ExportOrdering::ReadingFlow);
+    assert_eq!(export_paths, report.paths);
+    assert_eq!(export_warnings, report.warnings);
+}
+
+#[test]
+fn reading_flow_prefers_the_longer_remaining_chain() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[
+            ("long-start.md", 300.0, 0.0, "a"),
+            ("long-middle.md", 200.0, 0.0, "b"),
+            ("long-end.md", 100.0, 0.0, "c"),
+            ("short-start.md", -100.0, 0.0, "d"),
+            ("short-end.md", -200.0, 0.0, "e"),
+        ],
+        &[
+            (1, "long-start.md", "long-middle.md"),
+            (2, "long-middle.md", "long-end.md"),
+            (3, "short-start.md", "short-end.md"),
+        ],
+    );
+    let report = reading_flow(&st);
+    assert_eq!(names(&report.paths)[0], "long-start.md");
+}
+
+#[test]
+fn reading_flow_uses_y_bands_then_left_to_right_x() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[
+            ("same-band-right.md", 100.0, 1.0, "a"),
+            ("same-band-left.md", 0.0, 200.0, "b"),
+            ("lower-band.md", 500.0, 223.0, "c"),
+            ("next-band-left.md", -500.0, 224.0, "d"),
+            ("same-band-right-end.md", 0.0, 500.0, "e"),
+            ("same-band-left-end.md", 0.0, 500.0, "f"),
+            ("lower-band-end.md", 0.0, 500.0, "g"),
+            ("next-band-end.md", 0.0, 500.0, "h"),
+        ],
+        &[
+            (1, "same-band-right.md", "same-band-right-end.md"),
+            (2, "same-band-left.md", "same-band-left-end.md"),
+            (3, "lower-band.md", "lower-band-end.md"),
+            (4, "next-band-left.md", "next-band-end.md"),
+        ],
+    );
+    let report = reading_flow(&st);
+    let ordered = names(&report.paths);
+    assert_eq!(ordered[0], "same-band-left.md");
+    assert_eq!(ordered[1], "same-band-right.md");
+    assert_eq!(ordered[2], "lower-band.md");
+    assert_eq!(ordered[3], "next-band-left.md");
+}
+
+#[test]
+fn reading_flow_uses_path_as_final_tie_breaker() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[
+            ("b-start.md", 0.0, 10.0, "b"),
+            ("a-start.md", 0.0, 10.0, "a"),
+            ("b-end.md", 0.0, 300.0, "c"),
+            ("a-end.md", 0.0, 300.0, "d"),
+        ],
+        &[(1, "b-start.md", "b-end.md"), (2, "a-start.md", "a-end.md")],
+    );
+    let report = reading_flow(&st);
+    assert_eq!(&names(&report.paths)[..2], ["a-start.md", "b-start.md"]);
+}
+
+#[test]
+fn reading_flow_reports_branches_merges_and_separate_connected_components() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[
+            ("root.md", 0.0, 0.0, "root"),
+            ("left.md", 0.0, 224.0, "left"),
+            ("right.md", 200.0, 224.0, "right"),
+            ("merge.md", 100.0, 448.0, "merge"),
+            ("other-start.md", 500.0, 0.0, "other"),
+            ("other-end.md", 500.0, 224.0, "end"),
+        ],
+        &[
+            (1, "root.md", "left.md"),
+            (2, "root.md", "right.md"),
+            (3, "left.md", "merge.md"),
+            (4, "right.md", "merge.md"),
+            (5, "other-start.md", "other-end.md"),
+        ],
+    );
+    let report = reading_flow(&st);
+    assert!(report.warnings.contains(&ExportWarning::Branch {
+        path: p("c/root.md"),
+        targets: vec![p("c/left.md"), p("c/right.md")],
+    }));
+    assert!(report.warnings.contains(&ExportWarning::Merge {
+        path: p("c/merge.md"),
+        sources: vec![p("c/left.md"), p("c/right.md")],
+    }));
+    assert!(report.warnings.iter().any(|warning| matches!(
+        warning,
+        ExportWarning::DisconnectedComponents { roots } if roots.len() == 2
+    )));
+    let order = names(&report.paths);
+    assert!(
+        order.iter().position(|path| path == "left.md").unwrap()
+            < order.iter().position(|path| path == "merge.md").unwrap()
+    );
+    assert!(
+        order.iter().position(|path| path == "right.md").unwrap()
+            < order.iter().position(|path| path == "merge.md").unwrap()
+    );
+}
+
+#[test]
+fn reading_flow_reports_broken_cycles() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[("a.md", 0.0, 0.0, "a"), ("b.md", 10.0, 0.0, "b")],
+        &[(1, "a.md", "b.md"), (2, "b.md", "a.md")],
+    );
+    let report = reading_flow(&st);
+    assert_eq!(report.paths.len(), 2);
+    assert!(report
+        .warnings
+        .iter()
+        .any(|warning| matches!(warning, ExportWarning::CycleBroken { .. })));
 }
 
 #[test]
@@ -467,6 +623,32 @@ fn export_wire_format_of_warnings() {
     );
     let v = serde_json::to_value(ExportWarning::CycleBroken { path: p("a.md") }).expect("v");
     assert_eq!(v, serde_json::json!({"kind":"cycle_broken","path":"a.md"}));
+    let v = serde_json::to_value(ExportWarning::Branch {
+        path: p("a.md"),
+        targets: vec![p("b.md"), p("c.md")],
+    })
+    .expect("v");
+    assert_eq!(
+        v,
+        serde_json::json!({"kind":"branch","path":"a.md","targets":["b.md","c.md"]})
+    );
+    let v = serde_json::to_value(ExportWarning::Merge {
+        path: p("c.md"),
+        sources: vec![p("a.md"), p("b.md")],
+    })
+    .expect("v");
+    assert_eq!(
+        v,
+        serde_json::json!({"kind":"merge","path":"c.md","sources":["a.md","b.md"]})
+    );
+    let v = serde_json::to_value(ExportWarning::DisconnectedComponents {
+        roots: vec![p("a.md"), p("x.md")],
+    })
+    .expect("v");
+    assert_eq!(
+        v,
+        serde_json::json!({"kind":"disconnected_components","roots":["a.md","x.md"]})
+    );
     let r = ExportReport {
         documents: 1,
         total_bytes: 2,

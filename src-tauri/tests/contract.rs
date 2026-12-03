@@ -6,7 +6,7 @@ use std::path::Path;
 
 use mosaicplus_lib::modules::canvas::{diff_canvases, CanvasMeta, Connection, PieceLayout};
 use mosaicplus_lib::modules::error::{ConflictKind, MosaicError};
-use mosaicplus_lib::modules::export::{ExportReport, ExportWarning};
+use mosaicplus_lib::modules::export::{ExportReport, ExportWarning, ReadingOrderReport};
 use mosaicplus_lib::modules::git::{
     Author, BlameLine, CommitId, CommitInfo, DiffResult, FileDiff, GitStatus, PullReport,
     PushReport,
@@ -226,6 +226,13 @@ fn project_and_export_shapes() {
             warnings: vec![],
         },
     );
+    assert_shape(
+        "ReadingOrderReport",
+        &ReadingOrderReport {
+            paths: vec![p("a.md")],
+            warnings: vec![],
+        },
+    );
 }
 
 #[test]
@@ -319,6 +326,17 @@ fn enum_values_are_covered_by_the_ts_unions() {
         ExportWarning::EmptyCanvas { path: p("a") },
         ExportWarning::SkippedNonMarkdown { path: p("a.txt") },
         ExportWarning::CycleBroken { path: p("a.md") },
+        ExportWarning::Branch {
+            path: p("a.md"),
+            targets: vec![p("b.md"), p("c.md")],
+        },
+        ExportWarning::Merge {
+            path: p("c.md"),
+            sources: vec![p("a.md"), p("b.md")],
+        },
+        ExportWarning::DisconnectedComponents {
+            roots: vec![p("a.md"), p("x.md")],
+        },
     ]
     .iter()
     .map(|w| serde_json::to_value(w).expect("v"))

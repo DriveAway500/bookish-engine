@@ -1,5 +1,5 @@
 import { FileText } from "lucide-react";
-import { useBookStore, useEditorStore } from "@/state";
+import { useBookStore, useEditorStore, type ExportWarning } from "@/state";
 import { useOpenFile, useUnversioned } from "@/hooks";
 import { StatusDot } from "@/shared/ui/misc";
 import { basename, dirname } from "@/lib/paths";
@@ -8,6 +8,7 @@ import { cn } from "@/lib/utils";
 export function ReadingOrder() {
   const order = useBookStore((s) => s.readingOrder);
   const loading = useBookStore((s) => s.orderLoading);
+  const warnings = useBookStore((s) => s.orderWarnings);
 
   return (
     <aside className="flex h-full min-w-0 flex-col bg-bg" aria-label="Reading order">
@@ -16,6 +17,11 @@ export function ReadingOrder() {
         <span className="text-[11px] text-muted">From canvas graph</span>
       </div>
       <div className="scroll-y min-h-0 flex-1 px-2.5 pb-3">
+        {warnings.length > 0 && (
+          <ul className="mb-2 space-y-1 px-2" aria-label="Graph warnings">
+            {warnings.map((warning, index) => <li key={`${warning.kind}-${index}`} className="text-[11px] text-muted">{warningLabel(warning)}</li>)}
+          </ul>
+        )}
         <ul>{order.map((path, index) => <Row key={path} path={path} index={index} />)}</ul>
         {order.length === 0 && <p className="px-3 py-6 text-center text-muted">{loading ? "Generating reading order…" : "No Markdown pieces in this graph."}</p>}
       </div>
@@ -24,6 +30,18 @@ export function ReadingOrder() {
       </div>
     </aside>
   );
+}
+
+function warningLabel(warning: ExportWarning): string {
+  switch (warning.kind) {
+    case "branch": return `${basename(warning.path)} branches to ${warning.targets.map(basename).join(", ")}.`;
+    case "merge": return `${warning.sources.map(basename).join(", ")} converge at ${basename(warning.path)}.`;
+    case "disconnected_components": return `Separate connected sections: ${warning.roots.map(basename).join(", ")}.`;
+    case "cycle_broken": return `A connection cycle was broken near ${basename(warning.path)}.`;
+    case "missing_document": return `${basename(warning.path)} is missing and was skipped.`;
+    case "skipped_non_markdown": return `${basename(warning.path)} is not Markdown and was skipped.`;
+    case "empty_canvas": return "This canvas has no readable Markdown pieces.";
+  }
 }
 
 function Row({ path, index }: { path: string; index: number }) {

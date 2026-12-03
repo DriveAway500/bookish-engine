@@ -234,6 +234,18 @@ mod tests {
         assert_eq!(o.ordering, ExportOrdering::Spatial);
         assert!(matches!(o.source, ExportSource::ExplicitOrder(v) if v.len() == 2));
 
+        let reading_flow: ExportOptionsDto = serde_json::from_str(
+            r#"{"source":{"type":"folder","folder":"book"},"ordering":"reading_flow","output":"/tmp/o.docx"}"#,
+        )
+        .expect("reading flow");
+        assert_eq!(
+            reading_flow
+                .into_options(ExportFormat::Docx)
+                .expect("opts")
+                .ordering,
+            ExportOrdering::ReadingFlow
+        );
+
         let bad: ExportOptionsDto = serde_json::from_str(
             r#"{"source":{"type":"explicit_order","paths":["../x"]},"output":"/tmp/o"}"#,
         )

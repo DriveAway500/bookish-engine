@@ -139,7 +139,7 @@ export type ExportSource =
   | { type: "folder"; folder: ProjectPath }
   | { type: "explicit_order"; paths: ProjectPath[] };
 
-export type ExportOrdering = "connections" | "spatial" | "alphabetical";
+export type ExportOrdering = "connections" | "spatial" | "alphabetical" | "reading_flow";
 
 export interface ExportOptions {
   source: ExportSource;
@@ -155,7 +155,15 @@ export type ExportWarning =
   | { kind: "missing_document"; path: ProjectPath }
   | { kind: "empty_canvas"; path: ProjectPath }
   | { kind: "skipped_non_markdown"; path: ProjectPath }
-  | { kind: "cycle_broken"; path: ProjectPath };
+  | { kind: "cycle_broken"; path: ProjectPath }
+  | { kind: "branch"; path: ProjectPath; targets: ProjectPath[] }
+  | { kind: "merge"; path: ProjectPath; sources: ProjectPath[] }
+  | { kind: "disconnected_components"; roots: ProjectPath[] };
+
+export interface ReadingOrderReport {
+  paths: ProjectPath[];
+  warnings: ExportWarning[];
+}
 
 export interface ExportReport {
   documents: number;

@@ -14,7 +14,7 @@ use crate::modules::fs;
 use crate::modules::paths::ProjectPath;
 use crate::modules::store::ProjectState;
 
-pub use order::resolve_order;
+pub use order::{resolve_order, resolve_reading_flow};
 
 /// Which pieces to export.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +45,8 @@ pub enum ExportOrdering {
     Spatial,
     /// By path.
     Alphabetical,
+    /// Connected reading-flow ordering for the Books domain.
+    ReadingFlow,
 }
 
 /// Export request.
@@ -88,6 +90,34 @@ pub enum ExportWarning {
         /// Where the cycle was cut.
         path: ProjectPath,
     },
+    /// A piece has multiple outgoing connections.
+    Branch {
+        /// The piece where the branch starts.
+        path: ProjectPath,
+        /// Connected successor pieces.
+        targets: Vec<ProjectPath>,
+    },
+    /// A piece has multiple incoming connections.
+    Merge {
+        /// The piece where branches converge.
+        path: ProjectPath,
+        /// Connected predecessor pieces.
+        sources: Vec<ProjectPath>,
+    },
+    /// The connected canvas contains multiple weakly connected components.
+    DisconnectedComponents {
+        /// One representative piece from each component.
+        roots: Vec<ProjectPath>,
+    },
+}
+
+/// Generated Books reading order and non-fatal graph warnings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReadingOrderReport {
+    /// Markdown pieces included in the connected reading sequence.
+    pub paths: Vec<ProjectPath>,
+    /// Graph and document issues found while building the sequence.
+    pub warnings: Vec<ExportWarning>,
 }
 
 /// Summary of a finished export.

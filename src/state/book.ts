@@ -3,7 +3,7 @@ import { devtools } from "zustand/middleware";
 import { z } from "zod";
 import { toast } from "sonner";
 import { canvasApi, exportApi, fileApi, MosaicBackendError } from "@/backend";
-import type { ExportReport } from "./types";
+import type { ExportReport, ExportWarning } from "./types";
 import { useNoticesStore } from "./notices";
 import { onBeforeProjectClose, onProjectClosed } from "./lifecycle";
 import { basename, pathMatches } from "@/lib/paths";
@@ -30,6 +30,7 @@ interface BookState {
   readingOrder: string[];
   orderFolder: string | null;
   orderLoading: boolean;
+  orderWarnings: ExportWarning[];
   includeToc: boolean;
   numberChapters: boolean;
   readingView: boolean;
@@ -89,26 +90,26 @@ export const useBookStore = create<BookState>()(
       const reloadOrder = async (folder: string | null) => {
         const requestId = ++orderRequestId;
         if (!folder) {
-          set({ readingOrder: [], docs: {}, orderFolder: null, orderLoading: false });
+          set({ readingOrder: [], docs: {}, orderFolder: null, orderLoading: false, orderWarnings: [] });
           return;
         }
-        set({ orderLoading: true });
+        set({ orderLoading: true, orderWarnings: [] });
         try {
           const structure = useStructureStore.getState();
           if (structure.selectedFolder === folder) await structure.flush();
-          const paths = await canvasApi.readingOrder(folder);
+          const report = await canvasApi.readingOrder(folder);
           if (requestId !== orderRequestId || get().sourceFolder !== folder) return;
-          set({ readingOrder: paths, docs: {}, orderFolder: folder, orderLoading: false });
-          await get().loadDocs(paths);
+          set({ readingOrder: report.paths, orderWarnings: report.warnings, docs: {}, orderFolder: folder, orderLoading: false });
+          await get().loadDocs(report.paths);
         } catch (error) {
           if (requestId !== orderRequestId) return;
-          set({ readingOrder: [], docs: {}, orderFolder: folder, orderLoading: false });
+          set({ readingOrder: [], docs: {}, orderFolder: folder, orderLoading: false, orderWarnings: [] });
           useNoticesStore.getState().report(error, "book-order");
         }
       };
 
       return {
-        sourceFolder: null, readingOrder: [], orderFolder: null, orderLoading: false,
+        sourceFolder: null, readingOrder: [], orderFolder: null, orderLoading: false, orderWarnings: [],
         includeToc: true, numberChapters: true,
         readingView: false, originLabels: true, saving: false, exporting: false, loaded: false, docs: {},
 
@@ -118,7 +119,7 @@ export const useBookStore = create<BookState>()(
             raw = await fileApi.read(BOOK_FILE);
           } catch (error) {
             if (error instanceof MosaicBackendError && error.code === "NOT_FOUND") {
-              set({ sourceFolder: null, readingOrder: [], orderFolder: null, docs: {}, includeToc: true, numberChapters: true, loaded: true });
+              set({ sourceFolder: null, readingOrder: [], orderFolder: null, orderWarnings: [], docs: {}, includeToc: true, numberChapters: true, loaded: true });
               return;
             }
             useNoticesStore.getState().report(error, "book-load");
@@ -131,14 +132,14 @@ export const useBookStore = create<BookState>()(
             value = JSON.parse(raw);
           } catch {
             toast.warning("book.json is not valid; starting with an empty reading order.");
-            set({ sourceFolder: null, readingOrder: [], orderFolder: null, docs: {}, includeToc: true, numberChapters: true, loaded: true });
+            set({ sourceFolder: null, readingOrder: [], orderFolder: null, orderWarnings: [], docs: {}, includeToc: true, numberChapters: true, loaded: true });
             return;
           }
 
           const parsed = bookFileSchema.safeParse(value);
           if (!parsed.success) {
             toast.warning("book.json is not valid; starting with an empty reading order.");
-            set({ sourceFolder: null, readingOrder: [], orderFolder: null, docs: {}, includeToc: true, numberChapters: true, loaded: true });
+            set({ sourceFolder: null, readingOrder: [], orderFolder: null, orderWarnings: [], docs: {}, includeToc: true, numberChapters: true, loaded: true });
             return;
           }
 
@@ -146,6 +147,7 @@ export const useBookStore = create<BookState>()(
             sourceFolder: parsed.data.version === 2 ? parsed.data.sourceFolder ?? null : null,
             readingOrder: [],
             orderFolder: null,
+            orderWarnings: [],
             includeToc: parsed.data.includeToc,
             numberChapters: parsed.data.numberChapters,
             docs: {},
@@ -154,7 +156,7 @@ export const useBookStore = create<BookState>()(
         },
 
         selectSource: async (folder) => {
-          set({ sourceFolder: folder, readingOrder: [], docs: {}, orderFolder: null });
+          set({ sourceFolder: folder, readingOrder: [], docs: {}, orderFolder: null, orderWarnings: [] });
           persist();
           await reloadOrder(folder);
         },
@@ -182,8 +184,12 @@ export const useBookStore = create<BookState>()(
           const readingOrder = before.filter((entry) => !pathMatches(entry, path));
           set((s) => ({
             sourceFolder,
-            readingOrder,
-            docs: Object.fromEntries(Object.entries(s.docs).filter(([entry]) => !pathMatches(entry, path))),
+            readingOrder: sourceFolder ? readingOrder : [],
+            orderFolder: sourceFolder ? s.orderFolder : null,
+            orderWarnings: sourceFolder ? s.orderWarnings : [],
+            docs: sourceFolder
+              ? Object.fromEntries(Object.entries(s.docs).filter(([entry]) => !pathMatches(entry, path)))
+              : {},
           }));
           if (sourceFolder !== beforeState.sourceFolder) persist();
           else if (sourceFolder && readingOrder.length !== before.length) void get().refreshOrder();
@@ -213,7 +219,7 @@ export const useBookStore = create<BookState>()(
             const { sourceFolder, readingOrder, includeToc, numberChapters } = get();
             if (!sourceFolder || readingOrder.length === 0) throw new Error("Select a canvas with Markdown files before exporting.");
             await flushPersist();
-            const opts = { source: { type: "folder" as const, folder: sourceFolder }, ordering: "connections" as const, include_toc: includeToc, number_chapters: numberChapters, output };
+            const opts = { source: { type: "folder" as const, folder: sourceFolder }, ordering: "reading_flow" as const, include_toc: includeToc, number_chapters: numberChapters, output };
             const report = format === "markdown" ? await exportApi.markdown(opts) : await exportApi.docx(opts);
             toast.success(`Exported ${report.documents} file${report.documents === 1 ? "" : "s"}`, {
               description: report.warnings.length ? `${report.warnings.length} warning${report.warnings.length === 1 ? "" : "s"}` : undefined,
@@ -232,5 +238,5 @@ onBeforeProjectClose(async () => { await flushPersistFn(); });
 onProjectClosed(() => {
   clearTimeout(saveTimer);
   orderRequestId += 1;
-  useBookStore.setState({ sourceFolder: null, readingOrder: [], orderFolder: null, orderLoading: false, docs: {}, loaded: false });
+  useBookStore.setState({ sourceFolder: null, readingOrder: [], orderFolder: null, orderLoading: false, orderWarnings: [], docs: {}, loaded: false });
 });

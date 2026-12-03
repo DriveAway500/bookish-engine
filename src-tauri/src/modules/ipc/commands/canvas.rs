@@ -1,8 +1,7 @@
 use super::{current, AppState, CmdResult};
 use crate::modules::canvas::CanvasMeta;
-use crate::modules::export::{resolve_order, ExportOrdering, ExportSource};
+use crate::modules::export::{resolve_reading_flow, ReadingOrderReport};
 use crate::modules::ipc::dto::file_arg;
-use crate::modules::paths::ProjectPath;
 
 /// Canvas metadata of a folder.
 #[tauri::command]
@@ -18,15 +17,9 @@ pub async fn canvas_load(state: AppState<'_>, folder: String) -> CmdResult<Canva
 pub async fn canvas_reading_order(
     state: AppState<'_>,
     folder: String,
-) -> CmdResult<Vec<ProjectPath>> {
+) -> CmdResult<ReadingOrderReport> {
     let project = current(&state).await?;
-    let source = ExportSource::Folder(file_arg(&folder)?);
-    let (paths, _) = resolve_order(
-        project.state().as_ref(),
-        &source,
-        ExportOrdering::Connections,
-    )?;
-    Ok(paths)
+    resolve_reading_flow(project.state().as_ref(), &file_arg(&folder)?).map_err(Into::into)
 }
 
 /// Validates and saves canvas metadata.

@@ -17,6 +17,7 @@ import type {
   ProjectInfo,
   ProjectPath,
   RecentProject,
+  ReadingOrderReport,
   PullReport,
   PushReport,
 } from "./types";
@@ -108,7 +109,7 @@ export const canvasApi = {
     return invokeBackend("canvas_load", { folder });
   },
 
-  readingOrder(folder: ProjectPath): Promise<ProjectPath[]> {
+  readingOrder(folder: ProjectPath): Promise<ReadingOrderReport> {
     return invokeBackend("canvas_reading_order", { folder });
   },
 
