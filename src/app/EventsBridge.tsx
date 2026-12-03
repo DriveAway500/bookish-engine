@@ -49,9 +49,13 @@ export function EventsBridge() {
               .map((entry) => entry.path);
             await current.selectFolder(folder, files);
           }
+          const bookSource = useBookStore.getState().sourceFolder;
+          if (bookSource && event.path === canvasMetadataPath(bookSource)) {
+            await useBookStore.getState().refreshOrder();
+          }
         }).catch((error) => useNoticesStore.getState().report(error, "external-change-tree"));
 
-        if (event.path === "book.json" && book.draftOrder === null) {
+        if (event.path === "book.json" && !book.orderLoading) {
           void book.load();
         }
       },
@@ -94,7 +98,7 @@ export function EventsBridge() {
               .map((entry) => entry.path);
             tasks.push(structure.selectFolder(folder, files));
           }
-          if (book.draftOrder === null) tasks.push(book.load());
+          if (!book.orderLoading) tasks.push(book.load());
           const results = await Promise.allSettled(tasks);
           const rejected = results.find((result) => result.status === "rejected");
           if (rejected?.status === "rejected") useNoticesStore.getState().report(rejected.reason, "project-resync");

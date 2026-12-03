@@ -70,7 +70,7 @@ export function useSync() {
       const files = project.tree.filter((entry) => entry.kind === "File" && isMarkdown(entry.path) && !isHidden(entry.path) && isDirectChild(entry.path, folder)).map((entry) => entry.path);
       tasks.push(structure.selectFolder(folder, files));
     }
-    if (book.draftOrder === null) tasks.push(book.load());
+    if (!book.orderLoading) tasks.push(book.load());
     const results = await Promise.allSettled(tasks);
     const rejected = results.find((result) => result.status === "rejected");
     if (rejected?.status === "rejected") useNoticesStore.getState().report(rejected.reason, "reconcile-refresh");

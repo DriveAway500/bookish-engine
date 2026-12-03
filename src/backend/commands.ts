@@ -108,6 +108,10 @@ export const canvasApi = {
     return invokeBackend("canvas_load", { folder });
   },
 
+  readingOrder(folder: ProjectPath): Promise<ProjectPath[]> {
+    return invokeBackend("canvas_reading_order", { folder });
+  },
+
   save(folder: ProjectPath, meta: CanvasMeta): Promise<void> {
     return invokeBackend("canvas_save", { folder, meta });
   },

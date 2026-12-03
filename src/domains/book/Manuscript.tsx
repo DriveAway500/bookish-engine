@@ -2,13 +2,10 @@ import { useMemo } from "react";
 import { ArrowUpRight, Eye } from "lucide-react";
 import { useBookStore, useEditorStore, useProjectStore } from "@/state";
 import { useOpenFile } from "@/hooks";
-import { Button } from "@/shared/ui/button";
 import { EmptyState, Eyebrow } from "@/shared/ui/misc";
-import { FilePicker } from "@/shared/layout/FilePicker";
 import { Markdown, parseBlocks } from "@/lib/markdown";
 import { basename } from "@/lib/paths";
 import { cn } from "@/lib/utils";
-import { useState } from "react";
 
 const isFront = (p: string) => /(^|\/)front-matter\//.test(p);
 
@@ -23,7 +20,6 @@ export function Manuscript() {
   const author = useProjectStore((s) => s.author?.name);
   const activePath = useEditorStore((s) => s.tabs.find((t) => t.id === s.activeTabId)?.path ?? null);
   const openFile = useOpenFile();
-  const [picker, setPicker] = useState(false);
 
   const model = useMemo(() => {
     const titleP = order.find((p) => isFront(p) && basename(p) === "title.md");
@@ -42,8 +38,7 @@ export function Manuscript() {
   if (order.length === 0) {
     return (
       <>
-        <EmptyState title="Select files to compose the manuscript" action={<Button variant="primary" onClick={() => setPicker(true)}>+ Add files</Button>} />
-        <FilePicker open={picker} onOpenChange={setPicker} markdownOnly exclude={order} title="Add a file to the manuscript" onPick={(p) => useBookStore.getState().addFile(p)} />
+        <EmptyState title="Select a canvas graph with Markdown pieces" />
       </>
     );
   }

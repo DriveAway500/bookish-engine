@@ -128,6 +128,56 @@ fn connections_follow_arrows_and_break_ties_by_position() {
 }
 
 #[test]
+fn folder_graphs_resolve_independently() {
+    let (st, _rx) = state();
+    let mut entries = Vec::new();
+    for (folder, first, second) in [
+        ("books/a", "a-start.md", "a-end.md"),
+        ("books/b", "b-start.md", "b-end.md"),
+    ] {
+        let mut meta = CanvasMeta::new(p(folder));
+        meta.pieces
+            .insert(p(&format!("{folder}/{first}")), lay(100.0, 0.0));
+        meta.pieces
+            .insert(p(&format!("{folder}/{second}")), lay(0.0, 0.0));
+        meta.connections.push(conn(
+            1,
+            &format!("{folder}/{first}"),
+            &format!("{folder}/{second}"),
+        ));
+        entries.push(entry(&format!("{folder}/{first}"), "start"));
+        entries.push(entry(&format!("{folder}/{second}"), "end"));
+        let json = String::from_utf8(meta.to_json().expect("canvas json")).expect("utf8");
+        let basename = folder.rsplit('/').next().expect("folder name");
+        entries.push(entry(&format!("{folder}/{basename}.json"), &json));
+    }
+    st.populate(entries).expect("populate project");
+
+    let (a_order, a_warnings) = resolve_order(
+        &st,
+        &ExportSource::Folder(p("books/a")),
+        ExportOrdering::Connections,
+    )
+    .expect("first graph order");
+    let (b_order, b_warnings) = resolve_order(
+        &st,
+        &ExportSource::Folder(p("books/b")),
+        ExportOrdering::Connections,
+    )
+    .expect("second graph order");
+
+    assert_eq!(names(&a_order), ["a-start.md", "a-end.md"]);
+    assert_eq!(names(&b_order), ["b-start.md", "b-end.md"]);
+    assert!(a_order
+        .iter()
+        .all(|path| path.to_string_lossy().starts_with("books/a/")));
+    assert!(b_order
+        .iter()
+        .all(|path| path.to_string_lossy().starts_with("books/b/")));
+    assert!(a_warnings.is_empty() && b_warnings.is_empty());
+}
+
+#[test]
 fn disconnected_components_and_branches_are_deterministic() {
     let (st, _rx) = canvas_state(
         "c",
