@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { ChevronRight, FileText, Folder, Hand, Link2, MoreHorizontal, MousePointer2 } from "lucide-react";
+import { ChevronRight, FileText, Folder, Link2, MoreHorizontal } from "lucide-react";
 import { useProjectStore, useStructureStore, useUiConfigStore } from "@/state";
 import { useCanvasActions, useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
 import { Button } from "@/shared/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/shared/ui/menu";
 import { EmptyState, Eyebrow, Spinner } from "@/shared/ui/misc";
-import { clamp, cn } from "@/lib/utils";
+import { clamp } from "@/lib/utils";
 import { isDirectChild, isHidden, isMarkdown, isProjectMetadataPath, segments } from "@/lib/paths";
 import { Piece } from "./Piece";
 import { ConnectionArrow, ConnectionLabel } from "./Connection";
@@ -20,7 +20,6 @@ export function Canvas() {
   const canvas = useStructureStore((s) => s.canvas);
   const loading = useStructureStore((s) => s.canvasLoading);
   const selection = useStructureStore((s) => s.selection);
-  const tool = useStructureStore((s) => s.tool);
   const excerpts = useStructureStore((s) => s.excerpts);
   const pieceColors = useUiConfigStore((s) => s.pieceColors);
   const unversioned = useUnversioned();
@@ -35,10 +34,8 @@ export function Canvas() {
   const [live, setLive] = useState<{ path: string; dx: number; dy: number } | null>(null);
   const [selConn, setSelConn] = useState<number | null>(null);
   const [editConn, setEditConn] = useState<number | null>(null);
-  const [spacePressed, setSpacePressed] = useState(false);
   const [panning, setPanning] = useState(false);
   const justDragged = useRef(false);
-  const space = useRef(false);
   const autoFitFolder = useRef<string | null>(null);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }));
   const hasSurface = Boolean(canvas && Object.keys(canvas.pieces).length > 0);
@@ -75,6 +72,7 @@ export function Canvas() {
     setView((v) => { const z = clamp(v.zoom * f, MIN_Z, MAX_Z); const k = z / v.zoom; return { zoom: z, x: px - (px - v.x) * k, y: py - (py - v.y) * k }; });
   }, []);
 
+  // wheel: Ctrl/Cmd + wheel zooms, plain wheel scrolls the view
   useEffect(() => {
     const el = surface.current;
     if (!el) return;
@@ -88,17 +86,11 @@ export function Canvas() {
     return () => el.removeEventListener("wheel", onWheel);
   }, [folder, hasSurface, zoomAt]);
 
+  // keyboard shortcuts: Delete/Backspace removes the selected connection, Escape clears selection
   useEffect(() => {
     const typing = (target: EventTarget | null) => target instanceof HTMLElement && target.closest("input,textarea,select,.cm-editor,[contenteditable=true]") !== null;
-    const clearSpace = () => { space.current = false; setSpacePressed(false); };
     const down = (event: KeyboardEvent) => {
       if (typing(event.target)) return;
-      if (event.code === "Space" && event.target instanceof HTMLElement && event.target.closest("button,[role=button],[role=menuitem]")) return;
-      if (event.code === "Space") {
-        space.current = true;
-        setSpacePressed(true);
-        event.preventDefault();
-      }
       if ((event.key === "Delete" || event.key === "Backspace") && selConn !== null) {
         event.preventDefault();
         useStructureStore.getState().removeConnection(selConn);
@@ -111,15 +103,8 @@ export function Canvas() {
         setEditConn(null);
       }
     };
-    const up = (event: KeyboardEvent) => { if (event.code === "Space") clearSpace(); };
     window.addEventListener("keydown", down);
-    window.addEventListener("keyup", up);
-    window.addEventListener("blur", clearSpace);
-    return () => {
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
-      window.removeEventListener("blur", clearSpace);
-    };
+    return () => window.removeEventListener("keydown", down);
   }, [selConn]);
 
   const toWorld = (cx: number, cy: number) => {
@@ -195,7 +180,8 @@ export function Canvas() {
     if (e.target instanceof Element && e.target.closest("[data-piece],[data-label],[data-canvas-ui],[data-connection]")) return;
     setSelConn(null);
     setEditConn(null);
-    if (tool === "hand" || e.button === 1 || space.current) {
+    // panning is done only by dragging with the middle mouse button
+    if (e.button === 1) {
       e.preventDefault();
       setPanning(true);
       const sx = e.clientX, sy = e.clientY, origin = view;
@@ -244,8 +230,6 @@ export function Canvas() {
         </nav>
         <div className="flex items-center gap-0.5">
           {loading && <Spinner className="mr-2" />}
-          <Button variant="ghost" size="icon" aria-pressed={tool === "select"} className={cn(tool === "select" && "bg-hover text-fg")} onClick={() => useStructureStore.getState().setTool("select")} title="Select"><MousePointer2 size={15} /></Button>
-          <Button variant="ghost" size="icon" aria-pressed={tool === "hand"} className={cn(tool === "hand" && "bg-hover text-fg")} onClick={() => useStructureStore.getState().setTool("hand")} title="Pan"><Hand size={15} /></Button>
           <span title="Connect the two selected pieces">
             <Button variant="ghost" size="icon" disabled={selection.length !== 2} onClick={connect} aria-label="Connect selected pieces"><Link2 size={15} /></Button>
           </span>
@@ -271,7 +255,7 @@ export function Canvas() {
         <div
           ref={surface}
           className="canvas-dots relative flex-1 overflow-hidden"
-          style={{ backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`, backgroundPosition: `${view.x}px ${view.y}px`, cursor: tool === "hand" || spacePressed ? (panning ? "grabbing" : "grab") : "default" }}
+          style={{ backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`, backgroundPosition: `${view.x}px ${view.y}px`, cursor: panning ? "grabbing" : "default" }}
           onPointerDown={onBgPointerDown}
           onDoubleClick={(e) => { if (!(e.target instanceof Element) || !e.target.closest("[data-piece],[data-label],[data-canvas-ui],[data-connection]")) void createPieceAt(toWorld(e.clientX, e.clientY)); }}
           onDragOver={(event) => {
