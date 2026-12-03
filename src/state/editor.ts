@@ -340,7 +340,7 @@ export const useEditorStore = create<EditorState>()(
           }
           // A drift failure is followed by file:conflict, which owns the user-facing flow.
           if (kind !== "drift_detected") {
-            toast.error("Could not save file", { description: message || kind.replaceAll("_", " ") });
+            toast.error("Could not save file", { description: message || kind.replace(/_/g, " ") });
           }
         },
 
