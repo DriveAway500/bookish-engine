@@ -5,9 +5,13 @@
 
 ![MosaicPlus Structure domain](Blueprint/assets/structure_tab.png)
 
-MosaicPlus is a desktop app for planning and assembling books. You write in Markdown, arrange your pieces on a canvas, keep history with Git, and export the finished manuscript to Markdown or DOCX. It works fully offline.
+MosaicPlus is an offline-first desktop application for writing, organizing, and assembling books and other long-form documents.
 
-A project is just a folder of Markdown files plus some JSON that stores the canvas layout. MosaicPlus doesn't force chapter folders, document types or a specific workflow on you. Character sheets, scenes, chapters, notes, screenplays and worldbuilding are all plain Markdown files, and you organize them however you like.
+The application uses a visual canvas to organize individual Markdown documents into a larger manuscript. Documents can be positioned freely, connected to represent relationships, and arranged into a reading order. This order determines how the documents are assembled into a single linear manuscript, which can then be edited as a whole and exported to Markdown or DOCX. The canvas therefore serves both as a visual workspace and as the structure used to produce the final document.
+
+Projects are not restricted to a predefined hierarchy or document type. Chapters, scenes, character sheets, research notes, screenplays, and worldbuilding documents are all independent Markdown files that can be organized and assembled according to the project's needs.
+
+Each project is stored locally as a folder containing Markdown files and JSON metadata for canvas layout and project state. Git integration provides version history and allows changes to be tracked over time. The core writing and document assembly workflow works entirely offline, without requiring a cloud account or external service.
 
 ## What it does
 
