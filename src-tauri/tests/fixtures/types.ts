@@ -160,9 +160,18 @@ export type ExportWarning =
   | { kind: "merge"; path: ProjectPath; sources: ProjectPath[] }
   | { kind: "disconnected_components"; roots: ProjectPath[] };
 
+export type EdgeResolutionStatus = "respected" | "overridden";
+
+export interface EdgeResolution {
+  connection_id: number;
+  status: EdgeResolutionStatus;
+  reason: string | null;
+}
+
 export interface ReadingOrderReport {
   paths: ProjectPath[];
   warnings: ExportWarning[];
+  edge_resolutions: EdgeResolution[];
 }
 
 export interface ExportReport {

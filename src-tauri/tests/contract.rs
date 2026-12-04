@@ -231,6 +231,7 @@ fn project_and_export_shapes() {
         &ReadingOrderReport {
             paths: vec![p("a.md")],
             warnings: vec![],
+            edge_resolutions: vec![],
         },
     );
 }
