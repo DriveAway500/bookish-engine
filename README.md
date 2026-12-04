@@ -156,6 +156,19 @@ Pull requests are open. Before sending one:
 4. Add or update Rust tests for backend changes, and TypeScript contract fixtures for IPC changes.
 5. Run the frontend typecheck and lint, plus the relevant Rust tests.
 
+### AI-assisted contributions
+
+AI-generated contributions are welcome. The contributor submitting them is responsible for reviewing every change, testing it thoroughly and confirming that it does not break the application.
+
+AI-assisted pull requests must:
+
+- Follow the architecture, behavior and implementation specifications in `Blueprint/`.
+- Preserve existing boundaries and data ownership rules.
+- Include or update tests for the changed behavior when practical.
+- Pass the relevant frontend checks and Rust tests described below before submission.
+
+Do not submit unverified generated code or code that conflicts with the Blueprint specifications.
+
 Some places where help would be useful:
 
 - Canvas interaction and accessibility
