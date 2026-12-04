@@ -199,7 +199,7 @@ export const useBookStore = create<BookState>()(
         toggleOriginLabels: () => set((s) => ({ originLabels: !s.originLabels })),
 
         loadDocs: async (paths) => {
-          const missing = paths.filter((p) => !get().docs[p]);
+          const missing = [...new Set(paths.filter((p) => !get().docs[p]))];
           const res = await Promise.allSettled(missing.map((p) => fileApi.read(p)));
           const next: Record<string, BookDoc> = {};
           res.forEach((r, i) => {

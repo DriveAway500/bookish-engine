@@ -9,7 +9,8 @@ import {
   useStructureStore,
   useVersionsStore,
 } from "@/state";
-import { canvasMetadataPath, isDirectChild, isHidden, isMarkdown } from "@/lib/paths";
+import { canvasMetadataPath } from "@/lib/paths";
+import { canvasEntriesForFolder } from "@/hooks/useSelectFolder";
 import { useNoticesStore } from "@/state/notices";
 
 /** The ONLY subscriber to backend events. Everything else reacts to store changes. */
@@ -41,18 +42,18 @@ export function EventsBridge() {
           const current = useStructureStore.getState();
           const folder = current.selectedFolder;
           const metadataPath = canvasMetadataPath(folder ?? "");
-          if (folder && !current.canvasDirty && (
-            event.path === metadataPath || (event.kind === "Created" && isDirectChild(event.path, folder) && isMarkdown(event.path))
-          )) {
-            const files = useProjectStore.getState().tree
-              .filter((entry) => entry.kind === "File" && isMarkdown(entry.path) && !isHidden(entry.path) && isDirectChild(entry.path, folder))
-              .map((entry) => entry.path);
-            await current.selectFolder(folder, files);
+          const treeStructureChanged = event.kind === "Created" || event.kind === "Removed";
+          const affectsFolderCanvas = folder !== null
+            && (event.path === metadataPath || (treeStructureChanged && event.path.startsWith(`${folder}/`)));
+          if (folder && !current.canvasDirty && affectsFolderCanvas) {
+            const entries = canvasEntriesForFolder(useProjectStore.getState().tree, folder);
+            await current.selectFolder(folder, entries);
           }
           const bookSource = useBookStore.getState().sourceFolder;
-          if (bookSource && event.path === canvasMetadataPath(bookSource)) {
-            await useBookStore.getState().refreshOrder();
-          }
+          const affectsBookSource = bookSource !== null
+            && (event.path === canvasMetadataPath(bookSource)
+              || (treeStructureChanged && event.path.startsWith(`${bookSource}/`)));
+          if (affectsBookSource) await useBookStore.getState().refreshOrder();
         }).catch((error) => useNoticesStore.getState().report(error, "external-change-tree"));
 
         if (event.path === "book.json" && !book.orderLoading) {
@@ -93,10 +94,8 @@ export function EventsBridge() {
 
           if (structure.selectedFolder && !structure.canvasDirty) {
             const folder = structure.selectedFolder;
-            const files = project.tree
-              .filter((entry) => entry.kind === "File" && isMarkdown(entry.path) && !isHidden(entry.path) && isDirectChild(entry.path, folder))
-              .map((entry) => entry.path);
-            tasks.push(structure.selectFolder(folder, files));
+            const entries = canvasEntriesForFolder(project.tree, folder);
+            tasks.push(structure.selectFolder(folder, entries));
           }
           if (!book.orderLoading) tasks.push(book.load());
           const results = await Promise.allSettled(tasks);

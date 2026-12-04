@@ -6,6 +6,7 @@ use super::markdown::{parse_heading, render as md_render, slugify};
 use super::*;
 use crate::modules::canvas::{CanvasMeta, Connection, PieceLayout};
 use crate::modules::fs::{hash_bytes, Encoding};
+use crate::modules::paths::{DirEntry, EntryKind};
 use crate::modules::store::PopulatedEntry;
 
 fn p(s: &str) -> ProjectPath {
@@ -42,6 +43,21 @@ fn lay(x: f64, y: f64) -> PieceLayout {
     }
 }
 
+fn dir(path: &str) -> DirEntry {
+    DirEntry {
+        path: p(path),
+        kind: EntryKind::Dir,
+        size: 0,
+        modified: std::time::SystemTime::UNIX_EPOCH,
+    }
+}
+
+fn add_directories(state: &ProjectState, paths: &[&str]) {
+    let mut tree = state.tree();
+    tree.extend(paths.iter().map(|path| dir(path)));
+    state.set_tree(tree);
+}
+
 fn conn(id: u64, from: &str, to: &str) -> Connection {
     Connection {
         id,
@@ -66,7 +82,11 @@ fn canvas_state(
     for (name, x, y, content) in pieces {
         let path = format!("{folder}/{name}");
         meta.pieces.insert(p(&path), lay(*x, *y));
-        if name.ends_with(".md") && !content.is_empty() {
+        if name.ends_with(".md") {
+            if !content.is_empty() {
+                entries.push(entry(&path, content));
+            }
+        } else {
             entries.push(entry(&path, content));
         }
     }
@@ -132,7 +152,7 @@ fn connections_follow_arrows_and_break_ties_by_position() {
 }
 
 #[test]
-fn reading_flow_silently_excludes_isolated_pieces() {
+fn reading_flow_includes_isolated_pieces_as_independent_components() {
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -150,37 +170,43 @@ fn reading_flow_silently_excludes_isolated_pieces() {
     let report = reading_flow(&st);
     assert_eq!(
         names(&report.paths),
-        ["untitled.md", "untitled2.md", "untitled-3.md"]
+        ["untitled-2.md", "untitled.md", "untitled2.md", "untitled-3.md"]
     );
-    assert!(report.warnings.is_empty());
+    assert!(report.warnings.iter().any(|warning| matches!(
+        warning,
+        ExportWarning::DisconnectedComponents { roots } if roots.len() == 2
+    )));
     let (export_paths, export_warnings) = order(&st, ExportOrdering::ReadingFlow);
     assert_eq!(export_paths, report.paths);
     assert_eq!(export_warnings, report.warnings);
 }
 
 #[test]
-fn reading_flow_prefers_the_longer_remaining_chain() {
+fn reading_flow_prefers_the_longer_chain_at_a_merge() {
     let (st, _rx) = canvas_state(
         "c",
         &[
             ("long-start.md", 300.0, 0.0, "a"),
             ("long-middle.md", 200.0, 0.0, "b"),
-            ("long-end.md", 100.0, 0.0, "c"),
+            ("merge.md", 100.0, 100.0, "c"),
             ("short-start.md", -100.0, 0.0, "d"),
-            ("short-end.md", -200.0, 0.0, "e"),
         ],
         &[
             (1, "long-start.md", "long-middle.md"),
-            (2, "long-middle.md", "long-end.md"),
-            (3, "short-start.md", "short-end.md"),
+            (2, "long-middle.md", "merge.md"),
+            (3, "short-start.md", "merge.md"),
         ],
     );
     let report = reading_flow(&st);
-    assert_eq!(names(&report.paths)[0], "long-start.md");
+    assert_eq!(
+        names(&report.paths),
+        ["long-start.md", "long-middle.md", "merge.md", "short-start.md"]
+    );
+    assert_eq!(report.edge_resolutions.iter().find(|edge| edge.connection_id == 3).unwrap().status, EdgeResolutionStatus::Overridden);
 }
 
 #[test]
-fn reading_flow_uses_y_bands_then_left_to_right_x() {
+fn reading_flow_orders_components_by_vertical_then_horizontal_position() {
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -202,8 +228,8 @@ fn reading_flow_uses_y_bands_then_left_to_right_x() {
     );
     let report = reading_flow(&st);
     let ordered = names(&report.paths);
-    assert_eq!(ordered[0], "same-band-left.md");
-    assert_eq!(ordered[1], "same-band-right.md");
+    assert_eq!(ordered[0], "same-band-right.md");
+    assert_eq!(ordered[1], "same-band-left.md");
     assert_eq!(ordered[2], "lower-band.md");
     assert_eq!(ordered[3], "next-band-left.md");
 }
@@ -225,7 +251,7 @@ fn reading_flow_uses_path_as_final_tie_breaker() {
 }
 
 #[test]
-fn reading_flow_reports_branches_merges_and_separate_connected_components() {
+fn reading_flow_reports_overridden_edges_on_their_connections() {
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -245,27 +271,167 @@ fn reading_flow_reports_branches_merges_and_separate_connected_components() {
         ],
     );
     let report = reading_flow(&st);
-    assert!(report.warnings.contains(&ExportWarning::Branch {
-        path: p("c/root.md"),
-        targets: vec![p("c/left.md"), p("c/right.md")],
-    }));
-    assert!(report.warnings.contains(&ExportWarning::Merge {
-        path: p("c/merge.md"),
-        sources: vec![p("c/left.md"), p("c/right.md")],
-    }));
     assert!(report.warnings.iter().any(|warning| matches!(
         warning,
         ExportWarning::DisconnectedComponents { roots } if roots.len() == 2
     )));
-    let order = names(&report.paths);
-    assert!(
-        order.iter().position(|path| path == "left.md").unwrap()
-            < order.iter().position(|path| path == "merge.md").unwrap()
+    assert_eq!(
+        names(&report.paths),
+        ["root.md", "left.md", "merge.md", "root.md", "right.md", "other-start.md", "other-end.md"]
     );
-    assert!(
-        order.iter().position(|path| path == "right.md").unwrap()
-            < order.iter().position(|path| path == "merge.md").unwrap()
+    assert_eq!(
+        report.edge_resolutions.iter().find(|edge| edge.connection_id == 4).unwrap().status,
+        EdgeResolutionStatus::Overridden
     );
+    assert!(report.edge_resolutions.iter()
+        .filter(|edge| edge.connection_id != 4)
+        .all(|edge| edge.status == EdgeResolutionStatus::Respected));
+}
+
+#[test]
+fn reading_flow_uses_vertical_position_to_break_equal_chain_weights() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[
+            ("a-start.md", 0.0, 40.0, "a"),
+            ("a-middle.md", 0.0, 10.0, "b"),
+            ("x-start.md", 0.0, 5.0, "x"),
+            ("x-middle.md", 0.0, 10.0, "z"),
+            ("merge.md", 0.0, 80.0, "n"),
+        ],
+        &[
+            (1, "a-start.md", "a-middle.md"),
+            (2, "a-middle.md", "merge.md"),
+            (3, "x-start.md", "x-middle.md"),
+            (4, "x-middle.md", "merge.md"),
+        ],
+    );
+    let report = reading_flow(&st);
+    assert_eq!(
+        names(&report.paths),
+        ["x-start.md", "x-middle.md", "merge.md", "a-start.md", "a-middle.md"]
+    );
+}
+
+#[test]
+fn reading_flow_compares_incoming_and_outgoing_chains_at_the_same_junction() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[
+            ("incoming-start.md", 0.0, 20.0, "a"),
+            ("incoming-middle.md", 0.0, 30.0, "b"),
+            ("junction.md", 0.0, 50.0, "n"),
+            ("outgoing-middle.md", 0.0, 5.0, "c"),
+            ("outgoing-end.md", 0.0, 15.0, "d"),
+            ("short-incoming.md", 0.0, 70.0, "e"),
+        ],
+        &[
+            (1, "incoming-start.md", "incoming-middle.md"),
+            (2, "incoming-middle.md", "junction.md"),
+            (3, "junction.md", "outgoing-middle.md"),
+            (4, "outgoing-middle.md", "outgoing-end.md"),
+            (5, "short-incoming.md", "junction.md"),
+        ],
+    );
+    let report = reading_flow(&st);
+    assert_eq!(
+        names(&report.paths),
+        ["junction.md", "outgoing-middle.md", "outgoing-end.md", "incoming-start.md", "incoming-middle.md", "short-incoming.md"]
+    );
+    assert_eq!(report.edge_resolutions.iter().find(|edge| edge.connection_id == 2).unwrap().status, EdgeResolutionStatus::Overridden);
+    assert_eq!(report.edge_resolutions.iter().find(|edge| edge.connection_id == 5).unwrap().status, EdgeResolutionStatus::Overridden);
+}
+
+#[test]
+fn a_junction_node_does_not_inflate_an_outgoing_chain_weight() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[
+            ("incoming-start.md", 0.0, 20.0, "a"),
+            ("incoming-middle.md", 0.0, 30.0, "b"),
+            ("junction.md", 0.0, 50.0, "n"),
+            ("outgoing.md", 0.0, 0.0, "c"),
+            ("short-incoming.md", 0.0, 70.0, "d"),
+        ],
+        &[
+            (1, "incoming-start.md", "incoming-middle.md"),
+            (2, "incoming-middle.md", "junction.md"),
+            (3, "junction.md", "outgoing.md"),
+            (4, "short-incoming.md", "junction.md"),
+        ],
+    );
+
+    let report = reading_flow(&st);
+    assert_eq!(
+        names(&report.paths),
+        [
+            "incoming-start.md",
+            "incoming-middle.md",
+            "junction.md",
+            "short-incoming.md",
+            "outgoing.md",
+        ]
+    );
+    assert_eq!(
+        report.edge_resolutions.iter().find(|edge| edge.connection_id == 4).unwrap().status,
+        EdgeResolutionStatus::Overridden
+    );
+    assert_eq!(
+        report.edge_resolutions.iter().find(|edge| edge.connection_id == 3).unwrap().status,
+        EdgeResolutionStatus::Respected
+    );
+}
+
+#[test]
+fn directory_nodes_are_weighted_by_their_resolved_document_sequence() {
+    let (st, _rx) = state();
+    let mut parent = CanvasMeta::new(p("c"));
+    parent.pieces.insert(p("c/section"), lay(0.0, 0.0));
+    parent.pieces.insert(p("c/single.md"), lay(100.0, 0.0));
+    parent.pieces.insert(p("c/merge.md"), lay(50.0, 100.0));
+    parent.connections.push(conn(1, "c/section", "c/merge.md"));
+    parent.connections.push(conn(2, "c/single.md", "c/merge.md"));
+
+    let mut nested = CanvasMeta::new(p("c/section"));
+    nested.pieces.insert(p("c/section/part-a.md"), lay(0.0, 0.0));
+    nested.pieces.insert(p("c/section/part-b.md"), lay(0.0, 100.0));
+    nested.connections.push(conn(1, "c/section/part-a.md", "c/section/part-b.md"));
+
+    let parent_json = String::from_utf8(parent.to_json().expect("parent canvas")).expect("utf8");
+    let nested_json = String::from_utf8(nested.to_json().expect("nested canvas")).expect("utf8");
+    st.populate(vec![
+        entry("c/section/part-a.md", "part a"),
+        entry("c/section/part-b.md", "part b"),
+        entry("c/section/section.json", &nested_json),
+        entry("c/single.md", "single"),
+        entry("c/merge.md", "merge"),
+        entry("c/c.json", &parent_json),
+    ]).expect("populate");
+    add_directories(&st, &["c/section"]);
+
+    let report = reading_flow(&st);
+    assert_eq!(
+        names(&report.paths),
+        ["part-a.md", "part-b.md", "merge.md", "single.md"]
+    );
+    assert_eq!(
+        report.edge_resolutions.iter().find(|edge| edge.connection_id == 2).unwrap().status,
+        EdgeResolutionStatus::Overridden
+    );
+}
+
+#[test]
+fn empty_directories_are_not_canvas_nodes_or_connection_endpoints() {
+    let (st, _rx) = canvas_state(
+        "c",
+        &[("only.md", 0.0, 0.0, "only"), ("empty", 100.0, 0.0, "")],
+        &[(1, "empty", "only.md")],
+    );
+    add_directories(&st, &["c/empty"]);
+
+    let report = reading_flow(&st);
+    assert_eq!(names(&report.paths), ["only.md"]);
+    assert!(report.edge_resolutions.is_empty());
 }
 
 #[test]
@@ -348,7 +514,7 @@ fn disconnected_components_and_branches_are_deterministic() {
     let (o1, _) = order(&st, ExportOrdering::Connections);
     let (o2, _) = order(&st, ExportOrdering::Connections);
     assert_eq!(o1, o2);
-    assert_eq!(names(&o1), ["root.md", "left.md", "right.md", "island.md"]);
+    assert_eq!(names(&o1), ["root.md", "left.md", "root.md", "right.md", "island.md"]);
 }
 
 #[test]
@@ -364,11 +530,15 @@ fn cycles_are_broken_at_smallest_position_and_reported() {
     );
     let (o, w) = order(&st, ExportOrdering::Connections);
     assert_eq!(o.len(), 3);
-    assert_eq!(w, vec![ExportWarning::CycleBroken { path: p("c/b.md") }]);
+    assert!(w.contains(&ExportWarning::CycleBroken { path: p("c/b.md") }));
+    assert!(w.iter().any(|warning| matches!(
+        warning,
+        ExportWarning::DisconnectedComponents { roots } if roots.len() == 2
+    )));
     assert_eq!(
         names(&o),
-        ["c.md", "b.md", "a.md"],
-        "free piece first, then the cycle cut at b"
+        ["b.md", "a.md", "c.md"],
+        "connected components are ordered by their topmost canvas position"
     );
 }
 
@@ -648,6 +818,19 @@ fn export_wire_format_of_warnings() {
     assert_eq!(
         v,
         serde_json::json!({"kind":"disconnected_components","roots":["a.md","x.md"]})
+    );
+    let edge = EdgeResolution {
+        connection_id: 7,
+        status: EdgeResolutionStatus::Overridden,
+        reason: Some("dominance_conflict".into()),
+    };
+    assert_eq!(
+        serde_json::to_value(edge).expect("edge resolution"),
+        serde_json::json!({
+            "connection_id": 7,
+            "status": "overridden",
+            "reason": "dominance_conflict"
+        })
     );
     let r = ExportReport {
         documents: 1,

@@ -12,7 +12,7 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 /// Maximum length (in chars) of a connection label.
 pub const MAX_LABEL_CHARS: usize = 500;
 
-/// Position, size and collapsed state of a piece on the canvas.
+/// Position, size and collapsed state of a file or directory node on the canvas.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct PieceLayout {
     /// X position.
@@ -27,14 +27,14 @@ pub struct PieceLayout {
     pub collapsed: bool,
 }
 
-/// Labeled arrow between two pieces. `id` is JS-safe (< 2^53).
+/// Labeled directed edge between two canvas nodes. `id` is JS-safe (< 2^53).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Connection {
     /// Unique id within the canvas.
     pub id: u64,
-    /// Source piece (root-relative).
+    /// Source node (project-relative).
     pub from: ProjectPath,
-    /// Target piece (root-relative).
+    /// Target node (project-relative).
     pub to: ProjectPath,
     /// Free-form label (may be empty).
     pub label: String,
@@ -68,9 +68,9 @@ pub struct CanvasMeta {
     pub folder: ProjectPath,
     /// Schema version.
     pub schema_version: u32,
-    /// Piece layouts keyed by file path.
+    /// Piece layouts keyed by file or directory path.
     pub pieces: BTreeMap<ProjectPath, PieceLayout>,
-    /// Arrows between pieces.
+    /// Directed edges between canvas nodes.
     pub connections: Vec<Connection>,
     /// Viewport.
     pub view_state: ViewState,
@@ -228,7 +228,7 @@ impl CanvasMeta {
         Ok(out)
     }
 
-    /// Pieces whose files do not exist according to `exists`.
+    /// Canvas nodes whose paths do not exist according to `exists`.
     pub fn dangling(&self, exists: &dyn Fn(&ProjectPath) -> bool) -> Vec<ProjectPath> {
         self.pieces.keys().filter(|p| !exists(p)).cloned().collect()
     }

@@ -13,7 +13,7 @@ export function ExportModal({ format, onClose }: { format: ExportFormat | null; 
   return (
     <Dialog open={format !== null} onOpenChange={(v) => !v && onClose()}>
       {format && (
-        <DialogContent title={format === "markdown" ? "Export as Markdown" : "Export as Word document"} description={`${count} files, in reading order.`} className="w-[min(440px,92vw)]">
+        <DialogContent title={format === "markdown" ? "Export as Markdown" : "Export as Word document"} description={`${count} document occurrences, in reading order.`} className="w-[min(440px,92vw)]">
           <div className="space-y-4 px-5 py-4">
             <Switch checked={includeToc} onCheckedChange={(v) => useBookStore.getState().setOptions({ includeToc: v })} label="Include table of contents" />
             <div><Switch checked={numberChapters} onCheckedChange={(v) => useBookStore.getState().setOptions({ numberChapters: v })} label="Number chapters" /></div>

@@ -22,12 +22,18 @@ export function Manuscript() {
   const openFile = useOpenFile();
 
   const model = useMemo(() => {
-    const titleP = order.find((p) => isFront(p) && basename(p) === "title.md");
-    const dedP = order.find((p) => isFront(p) && basename(p) === "dedication.md");
-    const titleText = titleP && docs[titleP] ? docs[titleP].title : projectName;
-    const dedText = dedP && docs[dedP] ? parseBlocks(docs[dedP].text).find((b) => b.kind !== "h")?.text : undefined;
+    const titleIndex = order.findIndex((path) => isFront(path) && basename(path) === "title.md");
+    const dedicationIndex = order.findIndex((path) => isFront(path) && basename(path) === "dedication.md");
+    const titlePath = titleIndex >= 0 ? order[titleIndex] : null;
+    const dedicationPath = dedicationIndex >= 0 ? order[dedicationIndex] : null;
+    const titleText = titlePath && docs[titlePath] ? docs[titlePath].title : projectName;
+    const dedText = dedicationPath && docs[dedicationPath]
+      ? parseBlocks(docs[dedicationPath].text).find((block) => block.kind !== "h")?.text
+      : undefined;
     let n = 0;
-    const sections = order.map((p, i) => ({ p, i })).filter(({ p }) => p !== titleP && p !== dedP).map(({ p, i }) => {
+    const sections = order.map((p, i) => ({ p, i }))
+      .filter(({ i }) => i !== titleIndex && i !== dedicationIndex)
+      .map(({ p, i }) => {
       const numbered = !/^interlude/i.test(basename(p)) && !isFront(p);
       if (numbered) n += 1;
       return { path: p, index: i + 1, num: numbered ? n : null };
@@ -67,8 +73,8 @@ export function Manuscript() {
               <p className="mb-2 font-sans text-[10px] uppercase tracking-[0.14em] text-muted">Contents</p>
               <ol className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-[12.5px]">
                 {model.sections.map((s, i) => (
-                  <li key={s.path} style={{ order: i < half ? i * 2 : (i - half) * 2 + 1 }}>
-                    <button onClick={() => document.getElementById(`ms-${s.path}`)?.scrollIntoView({ behavior: "smooth", block: "start" })} className="flex w-full gap-3 text-left hover:text-accent">
+                  <li key={`${s.path}:${s.index}`} style={{ order: i < half ? i * 2 : (i - half) * 2 + 1 }}>
+                    <button onClick={() => document.getElementById(`ms-${s.index}`)?.scrollIntoView({ behavior: "smooth", block: "start" })} className="flex w-full gap-3 text-left hover:text-accent">
                       <span className="w-4 shrink-0 font-sans text-[10px] text-faint">{s.num ? String(s.num).padStart(2, "0") : "—"}</span>
                       <span className="truncate">{docs[s.path]?.title ?? basename(s.path)}</span>
                     </button>
@@ -82,7 +88,7 @@ export function Manuscript() {
             {model.sections.map((s) => {
               const active = activePath === s.path;
               return (
-                <section key={s.path} id={`ms-${s.path}`}>
+                <section key={`${s.path}:${s.index}`} id={`ms-${s.index}`}>
                   <div
                     onClick={() => void openFile(s.path)}
                     role="button"

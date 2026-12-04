@@ -83,7 +83,6 @@ The Vite dev server runs on port `1420`.
 ```bash
 npm run dev          # Start the frontend dev server
 npm run typecheck    # Type-check the frontend
-npm run lint         # Lint the frontend
 npm run build        # Type-check and build the frontend
 npm run preview      # Preview the frontend build
 npm run tauri build  # Build the desktop app
@@ -154,7 +153,7 @@ Pull requests are open. Before sending one:
 2. Keep Rust in charge of project state, graph ordering, persistence, Git and export.
 3. Respect the frontend layering. Domain components must not import Tauri or the backend bridge directly.
 4. Add or update Rust tests for backend changes, and TypeScript contract fixtures for IPC changes.
-5. Run the frontend typecheck and lint, plus the relevant Rust tests.
+5. Run the frontend typecheck and the relevant Rust tests.
 
 ### AI-assisted contributions
 
@@ -194,7 +193,6 @@ Frontend checks, run from the repository root:
 
 ```bash
 npm run typecheck
-npm run lint
 npm run build
 ```
 

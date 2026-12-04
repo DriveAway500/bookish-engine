@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useProjectStore, useStructureStore } from "@/state";
 import { uniqueName } from "@/lib/paths";
+import { canvasEntriesForFolder } from "./useSelectFolder";
 import { useOpenFile } from "./useOpenFile";
 
 /** Canvas actions that also touch the file system (create file, add existing file). */
@@ -24,9 +25,14 @@ export function useCanvasActions() {
 
   const addExistingPiece = useCallback(async (path: string, at: { x: number; y: number }) => {
     const s = useStructureStore.getState();
+    const folder = s.selectedFolder;
+    if (!folder) return;
     if (s.canvas?.pieces[path]) { s.updatePiece(path, at); return; }
+    const tree = useProjectStore.getState().tree;
+    if (!canvasEntriesForFolder(tree, folder).includes(path)) return;
     s.addPiece(path, at);
-    await s.loadExcerpts([path]);
+    const entry = tree.find((item) => item.path === path);
+    if (entry?.kind === "File") await s.loadExcerpts([path]);
   }, []);
 
   return { createPieceAt, addExistingPiece };

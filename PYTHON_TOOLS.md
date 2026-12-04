@@ -44,13 +44,13 @@ Generate temporary MosaicPlus project trees at configurable sizes: number of Mar
 
 **Suggested script:** `tools/python/qa/dev_check.py`.
 
-Provide a single contributor command that runs selected existing checks from the repository root, for example frontend lint/typecheck and Rust library, IPC contract, or end-to-end tests. Capture each command's exit code and duration, preserve full logs, and print a concise summary identifying the failed check and relevant log path.
+Provide a single contributor command that runs selected existing checks from the repository root, for example frontend typechecking and Rust library, IPC contract, or end-to-end tests. Capture each command's exit code and duration, preserve full logs, and print a concise summary identifying the failed check and relevant log path.
 
 **Advantages:** shortens the edit-test loop; gives contributors one predictable entry point; can support profiles such as `quick`, `backend`, and `full` without changing the app build.
 
 **Disadvantages:** duplicates orchestration already expressible with npm/Cargo scripts and adds another tool that must remain current. It should call `npm` and `cargo` rather than parse source code or replace their test runners. A simple shell/Make target may be a better fit if only a few fixed commands are needed.
 
-**Integration:** call the existing package scripts (`npm run lint`, `npm run typecheck`) and Cargo test targets from subprocesses. Do not mask failures; forward exit status and retain stdout/stderr logs.
+**Integration:** call the existing package script (`npm run typecheck`) and Cargo test targets from subprocesses. Do not mask failures; forward exit status and retain stdout/stderr logs.
 
 ### 4. Markdown Corpus Profiler
 

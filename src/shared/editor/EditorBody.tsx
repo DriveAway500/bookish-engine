@@ -61,7 +61,6 @@ export function EditorBody({ tabId, readOnly }: { tabId: string; readOnly: boole
     view.current = v;
     current.current = tabId;
     return () => { v.destroy(); view.current = null; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // switch tab
@@ -75,7 +74,6 @@ export function EditorBody({ tabId, readOnly }: { tabId: string; readOnly: boole
     silent.current = false;
     current.current = tabId;
     v.dispatch({ effects: roCompartment.reconfigure(roExt(readOnly)) });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tabId]);
 
   // external buffer changes (reload from disk, conflict resolution)

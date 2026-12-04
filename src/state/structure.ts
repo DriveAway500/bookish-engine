@@ -1,12 +1,12 @@
 import { create } from "zustand";
 import { devtools, persist } from "zustand/middleware";
 import { canvasApi, fileApi, MosaicBackendError } from "@/backend";
-import type { CanvasMeta, Connection, PieceLayout } from "./types";
+import type { CanvasMeta, Connection, EdgeResolution, PieceLayout } from "./types";
 import { useNoticesStore } from "./notices";
 import { useProjectStore } from "./project";
 import { onBeforeProjectClose, onProjectClosed } from "./lifecycle";
 import { excerptOf, titleOf, countWords } from "@/lib/words";
-import { basename, pathMatches } from "@/lib/paths";
+import { basename, isDirectChild, isHidden, isMarkdown, pathMatches } from "@/lib/paths";
 
 export interface Excerpt { title: string; excerpt: string; words: number }
 export type CanvasTool = "select" | "hand";
@@ -20,6 +20,8 @@ interface StructureState {
   canvas: CanvasMeta | null;
   canvasDirty: boolean;
   canvasLoading: boolean;
+  edgeResolutions: EdgeResolution[];
+  refreshEdgeResolutions: () => Promise<void>;
   selection: string[];
   tool: CanvasTool;
   excerpts: Record<string, Excerpt>;
@@ -43,6 +45,8 @@ interface StructureState {
 }
 
 let timer: ReturnType<typeof setTimeout> | undefined;
+let edgeTimer: ReturnType<typeof setTimeout> | undefined;
+let edgeRequestId = 0;
 let inflight: Promise<void> | null = null;
 let rerun = false;
 let knownFiles: string[] = [];
@@ -51,7 +55,7 @@ function emptyCanvas(folder: string): CanvasMeta {
   return { folder, schema_version: 1, pieces: {}, connections: [], view_state: emptyView };
 }
 
-/** Files in the selected folder that have no explicit layout receive a virtual 3-column grid. */
+/** Canvas files and non-empty directories without a saved layout receive a virtual grid. */
 function withAutoLayout(meta: CanvasMeta, files: string[]): CanvasMeta {
   const pieces = { ...meta.pieces };
   let index = Object.keys(pieces).length;
@@ -105,8 +109,11 @@ export const useStructureStore = create<StructureState>()(
             useNoticesStore.getState().report(new Error("The canvas change contains invalid dimensions, coordinates, zoom, or connections."), "canvas-validation");
             return;
           }
-          set({ canvas: next, canvasDirty: true });
+          edgeRequestId += 1;
+          set({ canvas: next, canvasDirty: true, edgeResolutions: [] });
           schedule();
+          clearTimeout(edgeTimer);
+          edgeTimer = setTimeout(() => { void get().refreshEdgeResolutions(); }, 350);
         };
 
         const load = async (folder: string) => {
@@ -119,20 +126,34 @@ export const useStructureStore = create<StructureState>()(
             const meta = await canvasApi.load(folder);
             if (get().selectedFolder !== folder) return;
             const merged = withAutoLayout(meta, knownFiles);
-            set({ canvas: merged, canvasDirty: false, canvasLoading: false });
-            void get().loadExcerpts(Object.keys(merged.pieces));
+            const cleaned = pruneMissingPieces(merged, new Set(knownFiles));
+            set({ canvas: cleaned, canvasDirty: cleaned !== merged, canvasLoading: false });
+            if (cleaned !== merged) schedule();
+            const filePaths = Object.keys(cleaned.pieces).filter((path) =>
+              useProjectStore.getState().tree.some((entry) => entry.kind === "File" && entry.path === path),
+            );
+            void get().loadExcerpts(filePaths);
+            void get().refreshEdgeResolutions();
           } catch (error) {
             if (get().selectedFolder !== folder) return;
             if (error instanceof MosaicBackendError && error.code === "NOT_FOUND") {
               const virtual = withAutoLayout(emptyCanvas(folder), knownFiles);
               set({ canvas: virtual, canvasDirty: false, canvasLoading: false });
-              void get().loadExcerpts(Object.keys(virtual.pieces));
+              const filePaths = Object.keys(virtual.pieces).filter((path) =>
+                useProjectStore.getState().tree.some((entry) => entry.kind === "File" && entry.path === path),
+              );
+              void get().loadExcerpts(filePaths);
+              void get().refreshEdgeResolutions();
               return;
             }
             if (error instanceof MosaicBackendError && error.code === "INVALID_METADATA") {
               const virtual = withAutoLayout(emptyCanvas(folder), knownFiles);
               set({ canvas: virtual, canvasDirty: false, canvasLoading: false });
-              void get().loadExcerpts(Object.keys(virtual.pieces));
+              const filePaths = Object.keys(virtual.pieces).filter((path) =>
+                useProjectStore.getState().tree.some((entry) => entry.kind === "File" && entry.path === path),
+              );
+              void get().loadExcerpts(filePaths);
+              void get().refreshEdgeResolutions();
               useNoticesStore.getState().report(error, "canvas-load-invalid");
               return;
             }
@@ -143,12 +164,28 @@ export const useStructureStore = create<StructureState>()(
 
         return {
           selectedFolder: null, canvas: null, canvasDirty: false, canvasLoading: false,
-          selection: [], tool: "select", excerpts: {},
+          edgeResolutions: [], selection: [], tool: "select", excerpts: {},
+
+          refreshEdgeResolutions: async () => {
+            const folder = get().selectedFolder;
+            if (!folder) { set({ edgeResolutions: [] }); return; }
+            const requestId = ++edgeRequestId;
+            try {
+              await get().flush();
+              const report = await canvasApi.readingOrder(folder);
+              if (requestId === edgeRequestId && get().selectedFolder === folder) {
+                set({ edgeResolutions: report.edge_resolutions });
+              }
+            } catch {
+              if (requestId === edgeRequestId && get().selectedFolder === folder) set({ edgeResolutions: [] });
+            }
+          },
 
           selectFolder: async (folder, files = []) => {
             await get().flush();
             knownFiles = files;
-            set({ selectedFolder: folder, selection: [] });
+            edgeRequestId += 1;
+            set({ selectedFolder: folder, selection: [], edgeResolutions: [] });
             await load(folder);
           },
           reloadCanvas: async () => {
@@ -166,6 +203,7 @@ export const useStructureStore = create<StructureState>()(
               if (!validCanvas(valid)) throw new Error("The virtual canvas contains invalid data.");
               await canvasApi.save(folder, valid);
               set({ canvas: valid, canvasDirty: false });
+              void get().refreshEdgeResolutions();
               useNoticesStore.getState().dismiss();
             } catch (error) {
               useNoticesStore.getState().report(error, "canvas-save");
@@ -196,8 +234,9 @@ export const useStructureStore = create<StructureState>()(
               canvasDirty: state.canvasDirty || canvasAffected,
               excerpts,
               selection: state.selection.map(remap),
+              edgeResolutions: [],
             });
-            if (canvasAffected) schedule();
+            if (canvasAffected) { schedule(); void get().refreshEdgeResolutions(); }
           },
 
           removePaths: (path) => {
@@ -205,7 +244,8 @@ export const useStructureStore = create<StructureState>()(
             knownFiles = knownFiles.filter((entry) => !pathMatches(entry, path));
             const selectedRemoved = state.selectedFolder !== null && pathMatches(state.selectedFolder, path);
             if (selectedRemoved) {
-              set({ selectedFolder: null, canvas: null, canvasDirty: false, selection: [], excerpts: {} });
+              edgeRequestId += 1;
+              set({ selectedFolder: null, canvas: null, canvasDirty: false, selection: [], excerpts: {}, edgeResolutions: [] });
               return;
             }
             if (!state.canvas) {
@@ -220,8 +260,9 @@ export const useStructureStore = create<StructureState>()(
               canvasDirty: state.canvasDirty || changed,
               selection: state.selection.filter((entry) => !pathMatches(entry, path)),
               excerpts: Object.fromEntries(Object.entries(state.excerpts).filter(([entry]) => !pathMatches(entry, path))),
+              edgeResolutions: changed ? [] : state.edgeResolutions,
             });
-            if (changed) schedule();
+            if (changed) { schedule(); void get().refreshEdgeResolutions(); }
           },
 
           updatePiece: (path, patch) => mutate((canvas) => canvas.pieces[path] ? {
@@ -273,7 +314,17 @@ export const useStructureStore = create<StructureState>()(
                 const { canvas, selectedFolder, canvasDirty } = get();
                 if (!canvas || !selectedFolder || !canvasDirty) break;
 
-                const files = new Set(useProjectStore.getState().tree.filter((entry) => entry.kind === "File").map((entry) => entry.path));
+                const tree = useProjectStore.getState().tree;
+                const markdownFiles = tree
+                  .filter((entry) => entry.kind === "File" && isMarkdown(entry.path) && !isHidden(entry.path))
+                  .map((entry) => entry.path);
+                const nonEmptyDirectories = tree
+                  .filter((entry) => entry.kind === "Dir" && !isHidden(entry.path))
+                  .filter((directory) => markdownFiles.some((path) => path.startsWith(`${directory.path}/`)))
+                  .map((entry) => entry.path);
+                const directMarkdownFiles = markdownFiles.filter((path) => isDirectChild(path, selectedFolder));
+                const directNonEmptyDirectories = nonEmptyDirectories.filter((path) => isDirectChild(path, selectedFolder));
+                const files = new Set([...directMarkdownFiles, ...directNonEmptyDirectories]);
                 const cleanCanvas = pruneMissingPieces(canvas, files);
                 if (!validCanvas(cleanCanvas)) {
                   set({ canvasDirty: true });
@@ -294,7 +345,10 @@ export const useStructureStore = create<StructureState>()(
           },
 
           loadExcerpts: async (paths) => {
-            const missing = paths.filter((path) => !get().excerpts[path]);
+            const filePaths = new Set(useProjectStore.getState().tree
+              .filter((entry) => entry.kind === "File")
+              .map((entry) => entry.path));
+            const missing = paths.filter((path) => filePaths.has(path) && !get().excerpts[path]);
             const results = await Promise.allSettled(missing.map((path) => fileApi.read(path)));
             const next: Record<string, Excerpt> = {};
             results.forEach((result, index) => {
@@ -326,9 +380,12 @@ export const useStructureStore = create<StructureState>()(
 onBeforeProjectClose(() => useStructureStore.getState().flush());
 onProjectClosed(() => {
   clearTimeout(timer);
+  clearTimeout(edgeTimer);
   timer = undefined;
+  edgeTimer = undefined;
+  edgeRequestId += 1;
   inflight = null;
   rerun = false;
   knownFiles = [];
-  useStructureStore.setState({ selectedFolder: null, canvas: null, canvasDirty: false, selection: [], excerpts: {} });
+  useStructureStore.setState({ selectedFolder: null, canvas: null, canvasDirty: false, selection: [], excerpts: {}, edgeResolutions: [] });
 });

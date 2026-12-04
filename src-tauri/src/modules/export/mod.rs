@@ -19,7 +19,7 @@ pub use order::{resolve_order, resolve_reading_flow};
 /// Which pieces to export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExportSource {
-    /// All `.md` pieces of a canvas folder.
+    /// Markdown files and non-empty directory nodes in a canvas folder; directories are expanded recursively.
     Folder(ProjectPath),
     /// Exactly these paths, in this order.
     ExplicitOrder(Vec<ProjectPath>),
@@ -38,7 +38,7 @@ pub enum ExportFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportOrdering {
-    /// Topological order over connections (arrows mean "next").
+    /// Linear order over directed precedence connections (`A -> B` means A precedes B).
     #[default]
     Connections,
     /// Reading order by position on the canvas.
@@ -111,13 +111,36 @@ pub enum ExportWarning {
     },
 }
 
+/// Resolution status of one canvas connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeResolutionStatus {
+    /// The source appears before the target in the linear document.
+    Respected,
+    /// The linear resolver could not preserve the connection's precedence.
+    Overridden,
+}
+
+/// Per-connection result produced by the linear resolver.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EdgeResolution {
+    /// Stable connection identifier within its canvas.
+    pub connection_id: u64,
+    /// Whether the connection's ordering was preserved.
+    pub status: EdgeResolutionStatus,
+    /// Machine-readable reason for an overridden connection.
+    pub reason: Option<String>,
+}
+
 /// Generated Books reading order and non-fatal graph warnings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReadingOrderReport {
-    /// Markdown pieces included in the connected reading sequence.
+    /// Markdown document occurrences in the resolved linear sequence. Nested directories are expanded and paths may repeat.
     pub paths: Vec<ProjectPath>,
     /// Graph and document issues found while building the sequence.
     pub warnings: Vec<ExportWarning>,
+    /// Edge statuses for connections on the requested canvas.
+    pub edge_resolutions: Vec<EdgeResolution>,
 }
 
 /// Summary of a finished export.

@@ -49,7 +49,7 @@ export interface ViewState {
 export interface CanvasMeta {
   folder: ProjectPath;
   schema_version: number;
-  /** JSON representation of Rust's BTreeMap<ProjectPath, PieceLayout>. */
+  /** File and non-empty directory nodes, keyed by project-relative path. */
   pieces: Record<ProjectPath, PieceLayout>;
   connections: Connection[];
   view_state: ViewState;
@@ -160,9 +160,18 @@ export type ExportWarning =
   | { kind: "merge"; path: ProjectPath; sources: ProjectPath[] }
   | { kind: "disconnected_components"; roots: ProjectPath[] };
 
+export type EdgeResolutionStatus = "respected" | "overridden";
+
+export interface EdgeResolution {
+  connection_id: number;
+  status: EdgeResolutionStatus;
+  reason: string | null;
+}
+
 export interface ReadingOrderReport {
   paths: ProjectPath[];
   warnings: ExportWarning[];
+  edge_resolutions: EdgeResolution[];
 }
 
 export interface ExportReport {

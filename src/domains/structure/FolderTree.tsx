@@ -54,9 +54,15 @@ export function FolderTree() {
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
 
   const nodes = useMemo(() => buildTree(tree), [tree]);
-  const canvasFolders = useMemo(() => new Set(
-    tree.filter((entry) => entry.kind === "File" && isCanvasMetadataPath(entry.path)).map((entry) => dirname(entry.path)),
-  ), [tree]);
+  const canvasFolders = useMemo(() => {
+    const markdownFiles = tree
+      .filter((entry) => entry.kind === "File" && isMarkdown(entry.path) && !isHidden(entry.path))
+      .map((entry) => entry.path);
+    return new Set(tree
+      .filter((entry) => entry.kind === "Dir" && !isHidden(entry.path))
+      .filter((directory) => markdownFiles.some((path) => path.startsWith(`${directory.path}/`)))
+      .map((directory) => directory.path));
+  }, [tree]);
   const toggle = (path: string) => setCollapsed((state) => {
     const next = new Set(state);
     if (next.has(path)) next.delete(path); else next.add(path);
@@ -133,6 +139,7 @@ export function FolderTree() {
     const isSelected = node.dir && selectedFolder === node.path;
     const isActive = !node.dir && activePath === node.path;
     const canEdit = !node.dir && isMarkdown(node.path);
+    const canAddToCanvas = canEdit || (node.dir && canvasFolders.has(node.path));
     const hasChildren = node.dir && node.children.length > 0;
 
     return (
@@ -163,9 +170,9 @@ export function FolderTree() {
                 data-tree-path={node.path}
                 tabIndex={focusedPath !== null ? (focusedPath === node.path ? 0 : -1) : isSelected || isActive ? 0 : -1}
                 onFocus={() => setFocusedPath(node.path)}
-                draggable={canEdit}
+                draggable={canAddToCanvas}
                 onDragStart={(event) => {
-                  if (canEdit) {
+                  if (canAddToCanvas) {
                     event.dataTransfer.setData(CANVAS_DRAG_MIME, node.path);
                     event.dataTransfer.effectAllowed = "copy";
                   }
@@ -178,7 +185,7 @@ export function FolderTree() {
                   else void ops.revealOnDisk(node.path);
                 }}
                 onKeyDown={(event) => handleTreeKeyDown(event, node)}
-                title={canEdit ? node.path : `${node.path} · Reveal on disk`}
+                title={canAddToCanvas ? `Add ${node.name} to the canvas` : `${node.path} · Reveal on disk`}
                 style={{ paddingLeft: 4 + depth * 18 }}
                 className={cn(
                   "flex h-[27px] min-w-0 flex-1 items-center gap-2 rounded-input pr-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
@@ -191,7 +198,7 @@ export function FolderTree() {
                 <span className="truncate">{node.name}</span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
                   {!node.dir && unversioned.has(node.path) && <StatusDot tone="amber" title="Changes not yet in a version" />}
-                  {node.dir && canvasFolders.has(node.path) && <LayoutGrid size={11} className="text-accent" aria-label="Has canvas" />}
+                  {node.dir && canvasFolders.has(node.path) && <LayoutGrid size={11} className="text-accent" aria-label="Contains Markdown documents" />}
                 </span>
               </button>
               <Menu>

@@ -17,6 +17,8 @@ export const CANVAS_DRAG_MIME = "application/x-mosaic-path";
 export function Canvas() {
   const folder = useStructureStore((s) => s.selectedFolder);
   const canvas = useStructureStore((s) => s.canvas);
+  const edgeResolutions = useStructureStore((s) => s.edgeResolutions);
+  const projectTree = useProjectStore((s) => s.tree);
   const loading = useStructureStore((s) => s.canvasLoading);
   const selection = useStructureStore((s) => s.selection);
   const excerpts = useStructureStore((s) => s.excerpts);
@@ -47,7 +49,6 @@ export function Canvas() {
   useEffect(() => {
     if (canvas) setView({ x: canvas.view_state.pan_x, y: canvas.view_state.pan_y, zoom: canvas.view_state.zoom || 1 });
     setSelConn(null); setEditConn(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [canvas?.folder]);
 
   // persist pan/zoom (the store debounces the actual write)
@@ -132,6 +133,11 @@ export function Canvas() {
   };
   
   const pieces = useMemo(() => Object.entries(canvas?.pieces ?? {}), [canvas?.pieces]);
+  const entryKinds = useMemo(() => new Map(projectTree.map((entry) => [entry.path, entry.kind])), [projectTree]);
+  const edgeResolutionById = useMemo(
+    () => new Map(edgeResolutions.map((resolution) => [resolution.connection_id, resolution])),
+    [edgeResolutions],
+  );
   const pieceRects = useMemo(() => pieces.map(([, layout]) => effectiveRect(layout)), [pieces]);
   const bounds = useMemo(() => {
     if (!pieceRects.length) return null;
@@ -174,7 +180,7 @@ export function Canvas() {
     setEditConn(null);
     const s = useStructureStore.getState();
     if (multi) s.setSelection(selection.includes(path) ? selection.filter((p) => p !== path) : [...selection, path]);
-    else { s.setSelection([path]); void openFile(path); }
+    else { s.setSelection([path]); if (entryKinds.get(path) === "File") void openFile(path); }
   };
 
   const onDragStart = (e: DragStartEvent) => {
@@ -288,7 +294,7 @@ export function Canvas() {
       ) : pieces.length === 0 ? (
         <div className="canvas-dots flex flex-1 flex-col items-center justify-center gap-2">
           <EmptyState title="Nothing on this canvas yet" action={<Button variant="primary" onClick={() => void ops.newFile(folder)}>+ New file</Button>} />
-          <p className="text-xs text-muted">Drag Markdown files from the tree to add them to this canvas.</p>
+          <p className="text-xs text-muted">Drag Markdown files or non-empty directories from the tree to add them to this canvas.</p>
         </div>
       ) : (
         <div
@@ -316,7 +322,21 @@ export function Canvas() {
             <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1" role="group" aria-label="Canvas connections">
               {canvas.connections.map((c) => {
                 const a = rectOf(c.from), b = rectOf(c.to);
-                return a && b ? <ConnectionArrow key={c.id} conn={c} a={a} b={b} styleKey={`${canvas.folder}:${c.id}`} selected={selConn === c.id} onSelect={setSelConn} onEdit={setEditConn} zoom={view.zoom} /> : null;
+                return a && b ? (
+                  <ConnectionArrow
+                    key={c.id}
+                    conn={c}
+                    a={a}
+                    b={b}
+                    styleKey={`${canvas.folder}:${c.id}`}
+                    selected={selConn === c.id}
+                    overridden={edgeResolutionById.get(c.id)?.status === "overridden"}
+                    overrideReason={edgeResolutionById.get(c.id)?.reason}
+                    onSelect={setSelConn}
+                    onEdit={setEditConn}
+                    zoom={view.zoom}
+                  />
+                ) : null;
               })}
               {linking && (() => {
                 const r = rectOf(linking.from);
@@ -329,10 +349,21 @@ export function Canvas() {
             <DndContext sensors={sensors} onDragStart={onDragStart} onDragMove={onDragMove} onDragEnd={onDragEnd} onDragCancel={() => setLive(null)}>
               {pieces.map(([path, layout]) => (
                 <Piece
-                  key={path} path={path} layout={layout} zoom={view.zoom} selected={selection.includes(path)}
-                  excerpt={excerpts[path]} color={pieceColors[path]} unversioned={unversioned.has(path)}
-                  offset={offsetFor(path)} onSelect={onSelect}
-                  linking={linking !== null} linkTarget={linking?.target === path} onConnectStart={startLink}
+                  key={path}
+                  path={path}
+                  isDirectory={entryKinds.get(path) === "Dir"}
+                  layout={layout}
+                  zoom={view.zoom}
+                  selected={selection.includes(path)}
+                  excerpt={excerpts[path]}
+                  color={pieceColors[path]}
+                  unversioned={unversioned.has(path)}
+                  offset={offsetFor(path)}
+                  onSelect={onSelect}
+                  onOpenDirectory={(directory) => void selectFolder(directory)}
+                  linking={linking !== null}
+                  linkTarget={linking?.target === path}
+                  onConnectStart={startLink}
                 />
               ))}
             </DndContext>

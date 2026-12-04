@@ -1,5 +1,5 @@
 import { useDraggable } from "@dnd-kit/core";
-import { ChevronDown, FileText, MoreHorizontal } from "lucide-react";
+import { ChevronDown, FileText, Folder, MoreHorizontal } from "lucide-react";
 import type { KeyboardEvent, MouseEvent as RMouseEvent } from "react";
 import { useStructureStore, useUiConfigStore, type Excerpt, type PieceLayout } from "@/state";
 import { useFileOps, useOpenFile } from "@/hooks";
@@ -11,6 +11,7 @@ import { HEADER_H, PIECE_COLORS, cardBg, type Side } from "./geometry";
 
 interface Props {
   path: string;
+  isDirectory: boolean;
   layout: PieceLayout;
   zoom: number;
   selected: boolean;
@@ -19,6 +20,7 @@ interface Props {
   unversioned: boolean;
   offset?: { dx: number; dy: number };
   onSelect: (path: string, multi: boolean) => void;
+  onOpenDirectory: (path: string) => void;
   /** A connection drag is in progress somewhere on the canvas (dots show on every piece). */
   linking: boolean;
   /** The connection drag is currently hovering this piece. */
@@ -40,7 +42,7 @@ const CORNERS: Record<Corner, string> = {
   sw: "-left-1 -bottom-1 cursor-nesw-resize", se: "-right-1 -bottom-1 cursor-nwse-resize",
 };
 
-export function Piece({ path, layout, zoom, selected, excerpt, color, unversioned, offset, onSelect, linking, linkTarget, onConnectStart }: Props) {
+export function Piece({ path, isDirectory, layout, zoom, selected, excerpt, color, unversioned, offset, onSelect, onOpenDirectory, linking, linkTarget, onConnectStart }: Props) {
   const { attributes, listeners, setNodeRef } = useDraggable({ id: path });
   const openFile = useOpenFile();
   const ops = useFileOps();
@@ -75,10 +77,12 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
   };
 
   const actions = [
-    { label: "Open in editor", run: () => void openFile(path) },
-    { label: "Open in external editor", run: () => void ops.openInExternalEditor(path) },
+    ...(isDirectory ? [{ label: "Open directory canvas", run: () => onOpenDirectory(path) }] : [
+      { label: "Open in editor", run: () => void openFile(path) },
+      { label: "Open in external editor", run: () => void ops.openInExternalEditor(path) },
+      { label: "View history", run: () => void ops.viewHistory(path) },
+    ]),
     { label: layout.collapsed ? "Expand" : "Collapse", run: () => update(path, { collapsed: !layout.collapsed }) },
-    { label: "View history", run: () => void ops.viewHistory(path) },
   ];
   const setColor = (value: string | null) => useUiConfigStore.getState().setPieceColor(path, value);
   const remove = () => useStructureStore.getState().removePiece(path);
@@ -119,6 +123,9 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
           data-piece-path={path}
           aria-label={`${fileName}${selected ? " (selected)" : ""}`}
           onClick={(event: RMouseEvent) => onSelect(path, event.metaKey || event.ctrlKey)}
+          onDoubleClick={(event) => {
+            if (isDirectory) { event.stopPropagation(); onOpenDirectory(path); }
+          }}
           onKeyDown={handleKeyDown}
           style={{ left: layout.x + (offset?.dx ?? 0), top: layout.y + (offset?.dy ?? 0), width: layout.w, height: h, background: cardBg(color) }}
           className={cn(
@@ -129,7 +136,9 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
         >
           <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-[7px]">
           <div className="flex h-[38px] shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
-            <FileText size={13} className="shrink-0 text-accent" />
+            {isDirectory
+              ? <Folder size={14} className="shrink-0 text-accent" />
+              : <FileText size={13} className="shrink-0 text-accent" />}
             <span title={path} className="truncate text-fg">{fileName}</span>
             <span className="ml-auto flex items-center gap-1.5">
               {unversioned && <StatusDot tone="amber" title="Changes not yet in a version" />}
@@ -154,6 +163,13 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
 
           {!layout.collapsed && (
             <div className="min-h-0 flex-1 overflow-hidden px-4 pb-3 pt-3.5">
+              {isDirectory ? (
+                <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted">
+                  <Folder size={26} strokeWidth={1.4} />
+                  <span className="text-xs">Directory canvas</span>
+                  <span className="text-[10px]">Double-click to open</span>
+                </div>
+              ) : (<>
               {showDocumentTitle && <h3 className={cn("font-serif font-medium leading-snug", compact ? "text-[26px]" : "text-[21px]")}>{documentTitle}</h3>}
               {!compact && (!excerpt ? (
                 <div role="status" aria-label="Loading preview" className="mt-2.5 space-y-2.5">
@@ -166,6 +182,7 @@ export function Piece({ path, layout, zoom, selected, excerpt, color, unversione
                   {excerpt.excerpt?.trim() || "Empty file"}
                 </p>
               ))}
+              </>)}
             </div>
           )}
 

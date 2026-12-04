@@ -22,11 +22,11 @@ export function ReadingOrder() {
             {warnings.map((warning, index) => <li key={`${warning.kind}-${index}`} className="text-[11px] text-muted">{warningLabel(warning)}</li>)}
           </ul>
         )}
-        <ul>{order.map((path, index) => <Row key={path} path={path} index={index} />)}</ul>
+        <ul>{order.map((path, index) => <Row key={`${path}:${index}`} path={path} index={index} />)}</ul>
         {order.length === 0 && <p className="px-3 py-6 text-center text-muted">{loading ? "Generating reading order…" : "No Markdown pieces in this graph."}</p>}
       </div>
       <div className="shrink-0 px-4 pb-4 pt-2 text-[11px] text-muted">
-        <p>{order.length} file{order.length === 1 ? "" : "s"} in manuscript</p>
+        <p>{order.length} document occurrence{order.length === 1 ? "" : "s"} in manuscript</p>
       </div>
     </aside>
   );

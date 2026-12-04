@@ -18,12 +18,12 @@ const persistedSchema = z.object({
   domain: z.enum(["versions", "structure", "book"]).default("structure"),
   theme: z.enum(["light", "dark", "system"]).default("system"),
   editorWidth: z.number().min(300).default(480),
-  panelWidths: z.record(z.array(z.number())).default({}),
-  settings: settingsSchema.default({}),
+  panelWidths: z.record(z.string(), z.array(z.number())).default({}),
+  settings: settingsSchema.prefault({}),
   lastProjectPath: z.string().nullable().default(null),
   /** Piece colors and arrow styles have no field in the backend CanvasMeta (v1), so they live here. */
-  pieceColors: z.record(z.string()).default({}),
-  connStyles: z.record(z.object({ dashed: z.boolean(), straight: z.boolean() })).default({}),
+  pieceColors: z.record(z.string(), z.string()).default({}),
+  connStyles: z.record(z.string(), z.object({ dashed: z.boolean(), straight: z.boolean() })).default({}),
 });
 
 export interface ConnStyle { dashed: boolean; straight: boolean }

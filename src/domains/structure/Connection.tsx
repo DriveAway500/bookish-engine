@@ -12,6 +12,8 @@ interface Props {
   b: Rect;
   styleKey: string;
   selected: boolean;
+  overridden?: boolean;
+  overrideReason?: string | null;
   editing: boolean;
   onSelect: (id: number | null) => void;
   onEdit: (id: number | null) => void;
@@ -24,16 +26,21 @@ export function ConnectionArrow({
   b,
   styleKey,
   selected,
+  overridden = false,
+  overrideReason,
   onSelect,
   onEdit,
   zoom,
-}: Pick<Props, "conn" | "a" | "b" | "styleKey" | "selected" | "onSelect" | "onEdit"> & { zoom: number }) {
+}: Pick<Props, "conn" | "a" | "b" | "styleKey" | "selected" | "overridden" | "overrideReason" | "onSelect" | "onEdit"> & { zoom: number }) {
   const st = useUiConfigStore((s) => s.connStyles[styleKey]);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const l = link(a, b, st?.straight ?? false);
   const active = selected || hovered || focused;
-  const stroke = active ? "var(--accent)" : "var(--faint)";
+  const stroke = overridden ? "#dc4545" : active ? "var(--accent)" : "var(--faint)";
+  const overrideDescription = overrideReason === "cycle_resolution"
+    ? "Ordering overridden to break a cycle"
+    : "Ordering overridden by chain dominance";
   const ah = 7 / zoom;
   const ax = l.end.x, ay = l.end.y, ang = l.angle;
   const head = `M${ax},${ay} L${ax - ah * Math.cos(ang - 0.45)},${ay - ah * Math.sin(ang - 0.45)} M${ax},${ay} L${ax - ah * Math.cos(ang + 0.45)},${ay - ah * Math.sin(ang + 0.45)}`;
@@ -52,7 +59,7 @@ export function ConnectionArrow({
           data-connection
           role="button"
           tabIndex={0}
-          aria-label={`Connection from ${conn.from} to ${conn.to}${conn.label ? `: ${conn.label}` : ""}`}
+          aria-label={`Connection from ${conn.from} to ${conn.to}${conn.label ? `: ${conn.label}` : ""}${overridden ? `. ${overrideDescription}` : ""}`}
           aria-pressed={selected}
           onFocus={() => setFocused(true)}
           onBlur={() => setFocused(false)}
@@ -63,9 +70,10 @@ export function ConnectionArrow({
           onPointerLeave={() => setHovered(false)}
           className="outline-none focus-visible:opacity-100"
         >
+          {overridden && <title>{overrideDescription}</title>}
           <path d={l.d} fill="none" stroke="transparent" strokeWidth={14} className="pointer-events-auto cursor-pointer" onClick={(event) => { event.stopPropagation(); onSelect(conn.id); }} />
-          <path d={l.d} fill="none" stroke={stroke} strokeWidth={active ? 2 : 1.5} strokeDasharray={st?.dashed ? "6 5" : undefined} opacity={active ? 1 : 0.75} />
-          <path d={head} fill="none" stroke={stroke} strokeWidth={active ? 2 : 1.5} strokeLinecap="round" opacity={active ? 1 : 0.85} />
+          <path d={l.d} fill="none" stroke={stroke} strokeWidth={overridden ? (active ? 2.8 : 2.4) : active ? 2 : 1.5} strokeDasharray={st?.dashed ? "6 5" : undefined} opacity={active || overridden ? 1 : 0.75} />
+          <path d={head} fill="none" stroke={stroke} strokeWidth={overridden ? (active ? 2.8 : 2.4) : active ? 2 : 1.5} strokeLinecap="round" opacity={active || overridden ? 1 : 0.85} />
         </g>
       </ContextTrigger>
       <ContextContent>
