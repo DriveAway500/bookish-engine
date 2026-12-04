@@ -145,41 +145,6 @@ ipc         Tauri command and event adapter
 
 The IPC commands cover the project lifecycle, file and folder operations, canvas metadata, Git history and sync, and export.
 
-## Contributing
-
-Pull requests are open. Before sending one:
-
-1. Read the relevant technical docs under `Blueprint/`.
-2. Keep Rust in charge of project state, graph ordering, persistence, Git and export.
-3. Respect the frontend layering. Domain components must not import Tauri or the backend bridge directly.
-4. Add or update Rust tests for backend changes, and TypeScript contract fixtures for IPC changes.
-5. Run the frontend typecheck and the relevant Rust tests.
-
-### AI-assisted contributions
-
-AI-generated contributions are welcome. The contributor submitting them is responsible for reviewing every change, testing it thoroughly and confirming that it does not break the application.
-
-AI-assisted pull requests must:
-
-- Follow the architecture, behavior and implementation specifications in `Blueprint/`.
-- Preserve existing boundaries and data ownership rules.
-- Include or update tests for the changed behavior when practical.
-- Pass the relevant frontend checks and Rust tests described below before submission.
-
-Do not submit unverified generated code or code that conflicts with the Blueprint specifications.
-
-Some places where help would be useful:
-
-- Canvas interaction and accessibility
-- Git history and conflict handling
-- Reading order and export behavior
-- Markdown editor improvements
-- Cross-platform builds and packaging
-- End-to-end and contract tests
-- Developer-only test fixtures and corpus tools
-
-Developer-only Python tooling is described in `PYTHON_TOOLS.md`. Python is not part of the MosaicPlus runtime and shouldn't turn into a second implementation of project, Git, canvas or export logic.
-
 ## Testing
 
 Rust architecture, IPC contract and end-to-end tests live in `src-tauri/tests/`.
