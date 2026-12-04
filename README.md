@@ -1,57 +1,191 @@
-# MosaicPlus — Frontend
+# MosaicPlus
 
-React 18 + TypeScript + Vite · Zustand · Radix + Tailwind · react-resizable-panels · @dnd-kit · CodeMirror 6 · zod · sonner.
+MosaicPlus is a desktop app for planning and assembling books. You write in Markdown, arrange your pieces on a canvas, keep history with Git, and export the finished manuscript to Markdown or DOCX. It works fully offline.
+
+A project is just a folder of Markdown files plus some JSON that stores the canvas layout. MosaicPlus doesn't force chapter folders, document types or a specific workflow on you. Character sheets, scenes, chapters, notes, screenplays and worldbuilding are all plain Markdown files, and you organize them however you like.
+
+## What it does
+
+- Lets you arrange Markdown pieces on a canvas and connect them with labeled arrows.
+- Stores everything as `.md` files and folders, so the project stays readable outside the app.
+- Uses real Git for versioning: commits, history, diffs, opening an old state side by side, and restoring earlier versions.
+- Works offline. A Git remote is optional and only needed if you want backup or collaboration.
+- Keeps your open tabs and editor in place when you switch between Structure, Versions and Book.
+- Lets you set a reading order, preview the combined book, and export it as Markdown or DOCX.
+
+## The three domains
+
+### Structure
+
+Browse the project file tree and place the files of a folder on a canvas. Pieces can be moved, resized, collapsed, colored and connected. Positions and connections are saved in a single `<folder>.json` file next to the folder's Markdown pieces.
+
+### Versions
+
+Create versions manually with a commit message, look through the commit graph and file diffs, filter history, open an older state in a separate folder, restore a previous state, and sync with a Git remote.
+
+### Book
+
+Build the manuscript from your project files, reorder the reading sequence, preview the rendered document and export it as Markdown or DOCX.
+
+## Project format
+
+Projects are plain directories. For example:
+
+```text
+my-novel/
+├── characters/
+│   ├── anna.md
+│   └── characters.json
+├── chapters/
+│   ├── chapter-1.md
+│   ├── chapter-2.md
+│   └── chapters.json
+└── .git/
+```
+
+- Markdown files hold your writing.
+- The JSON file in each folder holds the canvas data: piece positions, sizes, colors, connections and view state.
+- Git stores the full history in its standard format.
+- You can open the files in any other editor or Git client, even without MosaicPlus.
+
+Saving and versioning are separate. Autosave writes your work to disk, and a commit is only created when you choose **Create version**.
+
+## Installation and development
+
+MosaicPlus is a Tauri desktop app built with React/TypeScript and Rust.
+
+### Requirements
+
+- Node.js 18 or newer
+- npm
+- Rust 1.85 or newer
+- Git
+- The platform packages needed by Tauri/Wry and libgit2
+
+On Linux, the exact Tauri system packages depend on your distribution. You need a desktop environment and the native webview libraries.
+
+### Install and run
 
 ```bash
 npm install
-npm run dev        # Vite (the Tauri shell loads http://localhost:1420)
-npm run typecheck && npm run lint && npm run build
+npm run tauri dev
 ```
-`src/backend/` is the typed Tauri bridge and is **not modified**. Plugins used outside the bridge: `@tauri-apps/plugin-dialog` and `@tauri-apps/plugin-opener` (register them in the Rust shell and allow them in the capabilities file).
 
-## Layer rules (enforced by ESLint)
+The Vite dev server runs on port `1420`.
 
+### Other commands
+
+```bash
+npm run dev          # Start the frontend dev server
+npm run typecheck    # Type-check the frontend
+npm run lint         # Lint the frontend
+npm run build        # Type-check and build the frontend
+npm run preview      # Preview the frontend build
+npm run tauri build  # Build the desktop app
 ```
-L4  shared/ui            Radix/Tailwind primitives — no domain imports
-L3  domains/*, shared/*  components — may use L1 (stores), L2 (hooks), L4
-L2  hooks/*              orchestrate several stores + backend
-L1  state/*, platform/*  stores call the backend; EventsBridge is the only event subscriber
-L0  backend/*            existing bridge
-app/*                    composition root (Providers, EventsBridge, Bootstrap, AppLayout)
+
+Backend checks, run from the repository root:
+
+```bash
+cd src-tauri
+cargo check
+cargo test
+cargo clippy --all-targets --all-features
 ```
-* `eslint-plugin-boundaries` encodes the table above (`eslint.config.js`); an extra `no-restricted-imports` rule blocks `@/backend` and `@tauri-apps/*` inside `domains/` and `shared/`.
-* L3 gets backend **types** through `@/state` (`export type * from "@/backend/types"`).
-* Stores never import each other circularly: project close is coordinated through `state/lifecycle.ts`.
 
-## Stores (`src/state`)
+A regular browser can render parts of the interface, but project operations need the Tauri shell and its registered backend commands and plugins.
 
-| Store | Owns | Key actions |
-|---|---|---|
-| `projectStore` | info, tree, gitStatus, dirty, author | `open/create/clone/close`, `refreshTree/GitStatus`, `onTreeChanged/onUncommittedChanged/onDirtyChanged`, file ops. `selectUncommittedCount` is **derived** from `gitStatus`. |
-| `editorStore` | tabs, buffers, savedContent, saveState (per tab) | `open/close/activate`, `setBuffer` (300 ms debounce), `flush`, `onFileSaved`, `onExternalChange`. `clean → pending → saving → clean` (only on `file:saved`) or `error`. |
-| `structureStore` | selectedFolder, canvas, canvasDirty, selection, excerpts | `selectFolder` (flushes first), piece/connection CRUD, `setViewState`, `flush`. 500 ms debounce, single-flight promise guard. |
-| `versionsStore` | log, selection/compare, diff, filters, stats | `loadLog/loadMore`, `selectCommit`, `setCompare`, `createCommit`, `push/pull`, `openParallel`, `restore`, `onUncommittedChanged`. |
-| `bookStore` | readingOrder, draftOrder, options, docs | `load`, `enterReorder/exitReorder`, `move`, `addFile/removeFile`, `export`. Persists `book.json` (zod-validated, 400 ms debounce, serialised writes). |
-| `uiConfigStore` | domain, theme, editor visibility/width, panel sizes, settings | persisted in localStorage, validated with zod on hydrate. |
-| `conflictsStore` | conflicts, activePath | `push`, `resolveKeepMine/KeepDisk`, `dismiss`. |
-| `noticesStore` (extra) | banner | `report(error)` — banner for IO/INVALID_PATH/GIT/EXPORT/AUTH_REQUIRED, conflict modal for CONFLICT, toast otherwise. |
+## Architecture
 
-## Decisions where the prompt and the reference/backend differ
+### Frontend
 
-* **Follows the reference screenshots**: labelled 76 px domain rail, avatar + sliders + refresh in the top bar (sync menu = send/receive/reload, with state dot), Book header with *Order files / Export / Preview*, diff tinted rows with strikethrough, sage palette (`#536F5A`) instead of indigo, serif (Lora) in canvas cards/editor/diffs.
-* **Backend gaps** (documented where used): `git_commit` takes no file list → the create-version checklist is read-only; no parents in `CommitInfo` → linear graph, diff against the next log entry; no ahead/behind → "N ahead" counts local versions since last send; no author in `ProjectInfo` → settings, else latest commit author; `PieceLayout`/`Connection` have no colour/style → kept in `uiConfigStore`; no `mkdir` → "New folder" creates `<folder>/untitled.md`; parallel folder returned by `checkoutParallel` is treated as a project-relative prefix.
-* `AppLayout` lives in `app/` (it composes the domains, which `shared/` may not import).
-* Editor width is stored in px and converted to the percentage layout of `react-resizable-panels` (min 300 px).
-* Not verified visually here (no Tauri runtime): run `npm run dev` inside the Tauri shell.
+- React 18 and TypeScript
+- Vite
+- Zustand for app state
+- CodeMirror 6 for Markdown editing
+- Tailwind CSS and Radix UI for the interface
+- `dnd-kit` for ordering, drag and drop, and canvas interactions
+- Tauri IPC for typed communication with the Rust backend
 
-  cd MosaicPlus
-  npm install
-  npm run tauri android init
+The frontend is split into layers, each only using the ones below it in this list:
 
-For Desktop development, run:
-  npm run tauri dev
+```text
+app/       Composition and app layout
+backend/   Typed Tauri bridge
+platform/  Tauri dialog and opener wrappers
+state/     Zustand stores
+hooks/     Glue between backend and stores
+shared/    Reusable layout, editor, search, settings and UI components
+domains/   Structure, Versions and Book features
+lib/       Pure frontend helpers
+```
 
-For Android development, run:
-  npm run tauri android dev
+Domain components never call Tauri directly. They go through hooks or stores, and only the app's event bridge subscribes to backend events.
 
-npm install @tauri-apps/api@^2
+### Backend
+
+The Rust backend keeps project state in memory. The store is the source of truth for frontend reads, and a write worker saves changes to disk asynchronously. Git operations run on the flushed working tree and only happen when the author asks for them.
+
+```text
+error       Shared error contract
+paths       Path validation and project-relative paths
+fs          Filesystem, atomic writes, watching and hashing
+canvas      Canvas schema, migration, validation and semantic diff
+store       In-memory project state
+persist     Asynchronous disk persistence
+git         Git repository operations and status cache
+project     Project lifecycle and cross-module operations
+export      Markdown and DOCX export
+ipc         Tauri command and event adapter
+```
+
+The IPC commands cover the project lifecycle, file and folder operations, canvas metadata, Git history and sync, and export.
+
+## Contributing
+
+Pull requests are open. Before sending one:
+
+1. Read the relevant technical docs under `Blueprint/`.
+2. Keep Rust in charge of project state, graph ordering, persistence, Git and export.
+3. Respect the frontend layering. Domain components must not import Tauri or the backend bridge directly.
+4. Add or update Rust tests for backend changes, and TypeScript contract fixtures for IPC changes.
+5. Run the frontend typecheck and lint, plus the relevant Rust tests.
+
+Some places where help would be useful:
+
+- Canvas interaction and accessibility
+- Git history and conflict handling
+- Reading order and export behavior
+- Markdown editor improvements
+- Cross-platform builds and packaging
+- End-to-end and contract tests
+- Developer-only test fixtures and corpus tools
+
+Developer-only Python tooling is described in `PYTHON_TOOLS.md`. Python is not part of the MosaicPlus runtime and shouldn't turn into a second implementation of project, Git, canvas or export logic.
+
+## Testing
+
+Rust architecture, IPC contract and end-to-end tests live in `src-tauri/tests/`.
+
+```bash
+cd src-tauri
+cargo test
+```
+
+Frontend checks, run from the repository root:
+
+```bash
+npm run typecheck
+npm run lint
+npm run build
+```
+
+## Privacy and data ownership
+
+MosaicPlus has no sync server of its own. Your data stays in local files, and you can back it up or share it through GitHub, GitLab or any other Git remote if you want.
+
+There is no proprietary database. Canvas metadata is JSON, writing is Markdown and history is standard Git.
+
+## License
+
+MIT. See `LICENSE` for details.
