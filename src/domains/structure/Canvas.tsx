@@ -9,7 +9,7 @@ import { clamp } from "@/lib/utils";
 import { isDirectChild, isHidden, isMarkdown, isProjectMetadataPath, segments } from "@/lib/paths";
 import { Piece } from "./Piece";
 import { ConnectionArrow, ConnectionLabel } from "./Connection";
-import { CanvasToolbar } from "./CanvasToolbar";
+import { CanvasNavigator } from "./CanvasNavigator";
 import { effectiveRect, MAX_Z, MIN_Z, sidePoint, type Rect, type Side } from "./geometry";
 
 export const CANVAS_DRAG_MIME = "application/x-mosaic-path";
@@ -372,80 +372,19 @@ export function Canvas() {
               ))}
             </div>
           )}
-          <MiniMap
+          <CanvasNavigator
             bounds={bounds}
             pieces={pieceRects}
             view={view}
             size={size}
-            onNavigate={(x, y) => setView((current) => ({ ...current, x: size.w / 2 - x * current.zoom, y: size.h / 2 - y * current.zoom }))}
-          />
-          <CanvasToolbar
-            zoom={view.zoom}
             canZoomIn={view.zoom < MAX_Z - 0.001}
             canZoomOut={view.zoom > MIN_Z + 0.001}
+            onNavigate={(x, y) => setView((current) => ({ ...current, x: size.w / 2 - x * current.zoom, y: size.h / 2 - y * current.zoom }))}
             onZoom={(factor) => zoomAt(size.w / 2, size.h / 2, factor)}
-            onFit={fit}
-            onResetZoom={() => zoomAt(size.w / 2, size.h / 2, 1 / view.zoom)}
           />
         </div>
       )}
     </div>
-  );
-}
-
-/** Shown only when the content does not fit the viewport; clicking recenters the canvas. */
-function MiniMap({
-  bounds,
-  pieces,
-  view,
-  size,
-  onNavigate,
-}: {
-  bounds: Rect | null;
-  pieces: Rect[];
-  view: { x: number; y: number; zoom: number };
-  size: { w: number; h: number };
-  onNavigate: (worldX: number, worldY: number) => void;
-}) {
-  if (!bounds || !size.w) return null;
-  const vp = { x: -view.x / view.zoom, y: -view.y / view.zoom, w: size.w / view.zoom, h: size.h / view.zoom };
-  const inside = bounds.x >= vp.x && bounds.y >= vp.y && bounds.x + bounds.w <= vp.x + vp.w && bounds.y + bounds.h <= vp.y + vp.h;
-  if (inside) return null;
-  const ux = Math.min(bounds.x, vp.x), uy = Math.min(bounds.y, vp.y);
-  const uw = Math.max(bounds.x + bounds.w, vp.x + vp.w) - ux, uh = Math.max(bounds.y + bounds.h, vp.y + vp.h) - uy;
-  const W = 168, H = 108, k = Math.min(W / uw, H / uh);
-  const navigateTo = (clientX: number, clientY: number, rect: DOMRect) => {
-    const x = (clientX - rect.left) * (W / rect.width);
-    const y = (clientY - rect.top) * (H / rect.height);
-    onNavigate(
-      Math.max(ux, Math.min(ux + uw, ux + x / k)),
-      Math.max(uy, Math.min(uy + uh, uy + y / k)),
-    );
-  };
-  return (
-    <svg
-      data-canvas-ui
-      width={W}
-      height={H}
-      role="button"
-      tabIndex={0}
-      aria-label="Canvas minimap. Click to center the view."
-      onPointerDown={(event) => event.stopPropagation()}
-      onDoubleClick={(event) => event.stopPropagation()}
-      onClick={(event) => { event.stopPropagation(); navigateTo(event.clientX, event.clientY, event.currentTarget.getBoundingClientRect()); }}
-      onKeyDown={(event) => {
-        if (event.key === "Enter" || event.key === " ") {
-          event.preventDefault();
-          event.stopPropagation();
-          onNavigate(bounds.x + bounds.w / 2, bounds.y + bounds.h / 2);
-        }
-      }}
-      className="absolute bottom-16 right-6 cursor-crosshair rounded-card border border-border bg-card/90 shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
-    >
-      <rect x="0" y="0" width={W} height={H} fill="transparent" pointerEvents="all" />
-      {pieces.map((rect, index) => <rect key={index} x={(rect.x - ux) * k} y={(rect.y - uy) * k} width={Math.max(2, rect.w * k)} height={Math.max(2, rect.h * k)} fill="var(--faint)" opacity=".6" rx="1" />)}
-      <rect x={(vp.x - ux) * k} y={(vp.y - uy) * k} width={vp.w * k} height={vp.h * k} fill="none" stroke="var(--accent)" strokeWidth="1.5" />
-    </svg>
   );
 }
 
