@@ -8,6 +8,11 @@ React/TypeScript frontend talks to it only through the typed bridge in `src/back
 > **Source of truth for the wire format:** the TypeScript bridge. The Rust types are written to match it,
 > and `tests/contract.rs` fails if they drift. Field names on the wire are **snake_case**.
 
+> **About this document.** It is the single reference for the backend: product invariants, engineering
+> conventions, module scopes and internals, reference, flows and quality gates. See
+> [§3](#3-architecture), [§4](#4-design-principles-and-invariants), [§11](#11-testing-and-quality-gates) and
+> [§12](#12-extending-the-backend).
+
 ## Table of contents
 
 1. [Overview](#1-overview)
@@ -37,16 +42,17 @@ arrows), and a Git repository. The backend provides:
 
 | Capability | Summary |
 |---|---|
-| **In-memory source of truth** | Every `.md` file and canvas metadata file is loaded at open. Reads never touch the disk. |
+| **In-memory source of truth** | Every `.md` file and the app's own files in `.mosaicplus/` are loaded at open. Reads never touch the disk. |
 | **Safe persistence** | Edits are written behind the scenes: debounced, coalesced, ordered, atomic, and checked for external drift so nothing is ever silently overwritten. |
 | **External change handling** | A file watcher plus periodic reconciliation merge outside edits; real collisions become explicit *conflicts* the author resolves. |
-| **Canvas model** | Validated, versioned (schema migration), deterministic JSON on disk, semantic diffs. |
+| **Canvas model** | Validated, versioned schema, deterministic JSON on disk, semantic diffs. Every folder — **including the project root** — can have a canvas. |
+| **App data in one place** | Everything the app writes (canvases, book settings) lives in the hidden `.mosaicplus/` folder at the project root; the author's folders contain only the author's files. |
 | **Git** | Init, status, commit, log, diff (with canvas-aware diffs), file history, blame, parallel checkout, restore with safety snapshot, clone, push, pull. |
-| **Export** | Markdown or DOCX, ordered by connections, spatial position or name; table of contents and chapter numbering. |
-| **Typed IPC** | 35 Tauri commands and 8 event channels with stable, machine-readable error codes. |
+| **Export and reading order** | Markdown or DOCX, ordered by connections, spatial position, name or the generated *reading flow* (branches, merges and cycles are resolved and reported); table of contents and chapter numbering. |
+| **Typed IPC** | 36 Tauri commands and 8 event channels with stable, machine-readable error codes. |
 
-Scale and quality: ~10.7k lines of Rust, `#![forbid(unsafe_code)]`, no `unwrap`/`expect`/`panic` in
-production code, 151 automated tests.
+Scale and quality: ~13.5k lines of Rust (12.5k in `src/`, 1k in `tests/`), `#![forbid(unsafe_code)]`, no
+`unwrap`/`expect`/`panic` in production code, 180 automated tests (166 unit, 4 architecture, 9 contract, 1 end-to-end).
 
 ---
 
@@ -66,7 +72,7 @@ production code, 151 automated tests.
 src-tauri/
 ├── Cargo.toml              # features: default = ["tauri-app"]
 ├── .cargo/config.toml      # resolver: prefer versions compatible with rust-version
-├── build.rs                # tauri_build (only with the tauri-app feature)
+├── build.rs                # runs tauri_build only when the tauri-app feature is on
 ├── tauri.conf.json         # reference config (strict CSP)
 ├── capabilities/default.json
 ├── src/
@@ -77,9 +83,8 @@ src-tauri/
 │       ├── store/    git/      export/    project/    ipc/
 └── tests/
     ├── architecture.rs     # dependency graph and "no surprises" rules
-    ├── contract.rs         # Rust ⇄ TypeScript bridge contract
-    ├── e2e.rs              # complete author journey
-    └── fixtures/           # types.ts and commands.ts the contract is checked against
+    ├── contract.rs         # Rust ⇄ TypeScript bridge contract; reads src/backend/*.ts and src/lib/paths.ts directly
+    └── e2e.rs              # complete author journey
 ```
 
 ### 2.3 Build, run, test
@@ -88,8 +93,8 @@ src-tauri/
 # Full application (needs Tauri system libraries)
 cargo tauri dev            # or: cargo build
 
-# Domain code only (no WebKit needed)
-cargo test --no-default-features
+# Domain code only (no WebKit needed): all unit tests
+cargo test --no-default-features --lib
 
 # Everything, including the IPC layer and the contract tests
 cargo test --lib --test architecture --test contract --test e2e
@@ -158,15 +163,19 @@ graph TD
 | Module | May import | Responsibility |
 |---|---|---|
 | `error` | — | `MosaicError`, error codes, serialization |
-| `paths` | error | `ProjectPath` (validated relative path), `DirEntry` |
+| `paths` | error | `ProjectPath` (validated relative path), `DirEntry`, `layout` (where the app keeps its files in `.mosaicplus/`) |
 | `fs` | error, paths | The only module that touches the disk |
-| `canvas` | error, paths | Pure canvas model: schema, migration, validation, diff |
+| `canvas` | error, paths | Pure canvas model: schema, validation, diff |
 | `persist` | error, fs, paths | Write-behind worker |
 | `store` | error, paths, fs, canvas, persist | In-memory project state and its state machine |
 | `git` | error, paths, canvas | Git behind a trait |
 | `export` | error, paths, fs, canvas, store | Markdown/DOCX export |
 | `project` | all domain modules | Orchestration, background tasks, app state |
 | `ipc` | all | Tauri commands, DTOs, event bridge |
+
+Modules can be built and tested in dependency order: `error → paths → fs → canvas → persist → store → git →
+export → project → ipc → lib.rs`. Each module's public API is intentionally narrow and re-exported from its
+`mod.rs`.
 
 Additional enforced rules:
 
@@ -194,6 +203,41 @@ Additional enforced rules:
 * **`ProjectState`** is the single in-memory source of truth. Commands mutate it synchronously and enqueue
   persistence; they never wait for the disk.
 
+### 3.3 Module scopes
+
+What each module owns, and what it deliberately refuses to know. Keeping the refusals is what keeps the graph acyclic.
+
+| Module | Owns | Deliberately does not |
+|---|---|---|
+| `error` | The closed `MosaicError` set, stable codes, `{ code, message, details }` serialization | Perform I/O, know any other module, write UI prose beyond a short canonical message |
+| `paths` | Validated root-relative paths (`ProjectPath`), `DirEntry`, the `.mosaicplus/` layout | Touch the disk, know Git, the store or persistence |
+| `fs` | **All** disk access: atomic writes, bounded reads with encoding detection, hashing, tree scan, trash, watcher | Know what a project, canvas, dirty file or Git is; decide whether an event is the app's own echo; keep content in memory; decide conflicts (it only computes hashes) |
+| `canvas` | Canvas model, validation, deterministic JSON, semantic diff | Any I/O; know the store, Git or the disk |
+| `persist` | Write-behind worker: debounce, coalescing, ordering, drift check, retries, flush | Know what a canvas is or what Git is; decide *what* to write (the store does) |
+| `store` | In-memory source of truth, file state machine, counters, events, reconcile, canvases | Write to the disk itself (it enqueues commands), run Git, scan more than the reconcile asks |
+| `git` | Git behind the `GitBackend` trait, status cache, canvas-aware diff | See the store, the watcher or the persistence queue |
+| `export` | Choosing and ordering documents, Markdown/DOCX rendering | Modify the project (it only writes the requested output file) |
+| `project` | Lifecycle, composite operations, background tasks, recent projects | Know Tauri; hold domain rules of its own |
+| `ipc` | Tauri commands, DTOs, event bridge, application state | Contain business logic |
+| `lib.rs` | Composition root: builder, state, handler registration, graceful shutdown | Contain any behavior |
+
+### 3.4 Module internals
+
+| Module | Files | Main crates |
+|---|---|---|
+| `error` | `types.rs` (`MosaicError`, `ConflictKind`), `serialize.rs` | `thiserror`, `serde`, `serde_json` |
+| `paths` | `project_path.rs` (`ProjectPath`), `dir_entry.rs`, `layout.rs` (`.mosaicplus/` mapping) | `serde` |
+| `fs` | `atomic.rs` (atomic write, rename, trash, symlink guard), `read.rs` (bounded read, encoding, hash), `tree.rs` (scan), `watch.rs` (debounced watcher) | `notify`, `notify-debouncer-full`, `blake3`, `tempfile`, `ignore`, `trash` |
+| `canvas` | `schema.rs` (model + deterministic JSON + schema version), `validate.rs`, `diff.rs` | `serde`, `serde_json` |
+| `persist` | `command.rs` (`PersistCommand`, errors, callback), `io.rs` (`FileIo` trait), `worker.rs` | `tokio`, `tokio-util` |
+| `store` | `state.rs` (state and queries), `files.rs` (mutations and canvases), `sync.rs` (watcher events, reconcile, persist callbacks), `conflict.rs` (`decide`), `events.rs` (`DomainEvent`) | `dashmap`, `parking_lot`, `tokio` |
+| `git` | `backend.rs` (trait and DTOs), `git2_impl.rs`, `diff.rs` (text and canvas diff), `status_cache.rs` | `git2` |
+| `export` | `order.rs` (document selection and ordering), `markdown.rs`, `docx.rs` | `pulldown-cmark`, `docx-rs` |
+| `project` | `mod.rs` (`Project`), `tasks.rs` (background loops), `app.rs` (`App`), `recent.rs` | `tokio` |
+| `ipc` | `mod.rs` (state, registration), `dto.rs`, `events.rs`, `commands/{project,files,canvas,git,export}.rs` | `tauri` |
+
+Orchestration modules (`project`, `export`) add no external crates beyond those above.
+
 ---
 
 ## 4. Design principles and invariants
@@ -218,6 +262,44 @@ Additional enforced rules:
    symlinks before writing, so nothing can escape the project root.
 10. **Closed error set with stable codes.** The frontend branches on `code`, never on message text.
 11. **No panics in production code.** Failures are values.
+12. **The author's folders stay clean.** Everything the app writes (canvases, book settings) lives under
+    `.mosaicplus/`. The folder is invisible in the author's tree (`project_tree`, `file_list`) and cannot be
+    created into, renamed or deleted through the file commands.
+
+### 4.1 Product invariants
+
+These come from the product definition and constrain every module.
+
+| | Invariant | How the backend honors it |
+|---|---|---|
+| P1 | **Files are the source of truth.** No database. | The only data outside the project is the recent-projects list in the OS config dir. |
+| P2 | **The app never creates structure on its own.** | It writes canvas data only when the author creates or edits a canvas; it never renames, never infers chapters, never adds pieces by itself. |
+| P3 | **Never auto-commit.** | Canvas drags are autosaved to disk but touch Git only when the author commits. |
+| P4 | **Never lose the author's work.** | Atomic writes; drift check before overwriting; deletes go to the OS trash; `restore` snapshots first; files that are not valid UTF-8 are never written back. |
+| P5 | **Real Git, standard format.** | No custom sync, no custom history. |
+| P6 | **Human-readable, diff-friendly files.** | Pretty-printed JSON, sorted keys, trailing newline, LF endings. |
+| P7 | **Portable projects.** | Persisted paths always use `/`; names invalid on Windows are rejected on every OS, so a repository cloned elsewhere opens. |
+| P8 | **Offline-first.** | The network is touched only by explicit clone / push / pull. |
+
+### 4.2 Engineering conventions
+
+* **No panics** (`unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`, unchecked indexing) and no `unsafe` in
+  production code; enforced by `tests/architecture.rs` and `#![forbid(unsafe_code)]`.
+* **Documentation and tests:** every public item has a `///` comment; every module has unit tests; behavior that
+  crosses modules is tested in `tests/` or in the `project` integration tests.
+* **Derives:** public data types derive `Debug` and `Clone` (and `PartialEq` when their fields allow), plus
+  `Serialize` (and `Deserialize` when they are inputs).
+* **Wire naming:** snake_case on IPC; camelCase inside the canvas file (see [§8](#8-on-disk-formats)). Timestamps
+  cross IPC as `u64` milliseconds (`modified_ms`); Git commit times are Unix seconds; hashes are hex strings;
+  `ProjectPath` is a `/`-joined string. The TypeScript bridge is hand-written and checked against Rust by the
+  contract tests (no generated bindings).
+* **Blocking policy:** all `fs`, `git2` and hashing work is blocking. Sync modules stay sync; async callers
+  (`persist`, `project`, `ipc`) run it through `tokio::task::spawn_blocking`.
+* **Locking policy:** never hold a `DashMap` guard or lock while sending on a channel, emitting an event or calling
+  another module — copy what you need, drop the guard, then act. `parking_lot` locks (no poisoning). `broadcast`
+  send errors (no receivers) are ignored.
+* **Logging:** `tracing` macros are allowed everywhere; only the binary installs a subscriber.
+* **Quality gate** before a change is considered done: see [§11](#11-testing-and-quality-gates).
 
 ---
 
@@ -277,15 +359,28 @@ Construction (`ProjectPath::new`) normalizes `\` to `/`, drops empty and `.` com
 | Component > 255 bytes, total > 1024 bytes | — |
 | Non-UTF-8 | — |
 
-The project root is a separate value (`ProjectPath::root()`, the empty path) that is only reachable through
-`file_list("")`/`file_list(".")`; every other command rejects it.
+The project root is a separate value (`ProjectPath::root()`, the empty path; its wire form is `""`). It is
+accepted where a *folder* is expected — `file_list`, every `canvas_*` command and the `folder` of an export source —
+and rejected by every other command.
 
 Useful operations: `resolve(root)` (absolute path), `join`, `strip_prefix`, `parent_folder`, `file_name`,
-`extension`, `starts_with` (component-wise: `ab/c` does **not** start with `a`),
-`is_canvas_metadata`, `to_canvas_folder`, `canvas_metadata_for(folder)`.
+`extension`, `starts_with` (component-wise: `ab/c` does **not** start with `a`).
 
-**Canvas metadata rule:** a file is canvas metadata only if its path is `<folder>/<folder>.json` with the
-extension exactly `json` (e.g. `characters/characters.json`). Other `.json` files are ordinary files.
+**`paths::layout`** is the single place that knows where the app keeps its own files (the frontend mirrors it in
+`src/lib/paths.ts`, and a contract test fails if the two drift):
+
+| Function | Result |
+|---|---|
+| `book_file()` | `.mosaicplus/book.json` |
+| `canvas_dir(folder)` | `.mosaicplus/canvases/<folder>` (the root maps to `.mosaicplus/canvases`) |
+| `canvas_file(folder)` | `.mosaicplus/canvases/<folder>/.canvas.json` (the root: `.mosaicplus/canvases/.canvas.json`) |
+| `canvas_folder(path)` | Inverse of `canvas_file`; `None` for any other path |
+| `is_app_path(path)` / `is_app_data(path)` | Inside `.mosaicplus/` / a file the app reads and writes itself (book settings or a canvas) |
+
+**Hidden folders** (any component starting with `.`) have no canvas (`canvas_file` fails with `INVALID_PATH`). That
+rule is also what makes the layout collision-free: a mirror folder is always named like a visible project folder,
+while the canvas file next to it starts with a dot. `.mosaicplus` itself is a valid path; it is *reserved* by the
+store (see [§5.6](#56-store)).
 
 **`DirEntry`** `{ path, kind: File | Dir, size, modified }`; on the wire `DirEntryDto`
 `{ path, kind: "File" | "Dir", size, modified_ms }`.
@@ -306,6 +401,8 @@ Blocking API and the only module that talks to the disk. Async callers use `spaw
 | `probe`, `file_meta`, `canonicalize`, `dir_is_empty`, `create_dir` | Small typed wrappers used by the other modules. |
 | `WatcherHandle::start(root, tx)` | Debounced recursive watcher (400 ms). See below. |
 
+`scan_tree` **does** list `.mosaicplus/` (the store needs those files); hiding it from the author is the store's job.
+
 **Watcher.** Emits `FsEvent` with absolute paths: `Modified`, `Created`, `Removed`, `Renamed { from, to }`,
 `Bulk`. Events for `.git`, `.mosaic-tmp-*` files and paths outside the root are dropped. More than 64 events in
 one batch, a watcher error, or a full channel collapse into a single `Bulk` ("please reconcile"). Dropping the
@@ -324,7 +421,8 @@ ViewState   { pan_x, pan_y, zoom }
 ```
 
 All paths in memory and on the wire are **root-relative**; on disk they are **relative to the canvas folder**
-(so renaming the folder never invalidates the file).
+(so renaming the folder never invalidates the file). `folder` is the empty string for the project root, whose
+canvas works exactly like any other folder's (pieces are the root's direct children).
 
 **Validation** (`CanvasMeta::validate`, also run on load and before every save):
 
@@ -337,13 +435,11 @@ Failure → `INVALID_METADATA { folder }`.
 
 **Serialization.** `to_json` produces sorted keys at every level, pretty printing, LF endings, a trailing
 newline; connections are ordered by `id`. Deterministic: the same canvas always yields the same bytes.
-`from_json(bytes, folder)` migrates old versions, then validates. Piece paths outside the canvas folder make
-`to_json` fail.
+`from_json(bytes, folder)` parses and validates. Piece paths outside the canvas folder make `to_json` fail.
 
-**Migration.** `schemaVersion` absent → v0 → migrated to v1 (connections without `id` get `1..n`, missing
-`label` becomes `""`, missing `viewState` becomes `{panX:0,panY:0,zoom:1}`). A version newer than supported is
-rejected with `INVALID_METADATA`. Add a new version by adding one `vN_to_vN+1` function and one `match` arm
-(see [§12](#12-extending-the-backend)).
+**Schema version.** Only `schemaVersion` 1 is read. A missing or different version is rejected with
+`INVALID_METADATA`; there is no migration code while the application is in its test phase (see
+[§12](#12-extending-the-backend) for how to add one).
 
 **Dangling pieces** (`dangling(exists)`): pieces whose file no longer exists. Loading tolerates them;
 **saving** rejects them (see `canvas_save`).
@@ -402,15 +498,15 @@ through `spawn_blocking`).
 
 | Data | Type | Notes |
 |---|---|---|
-| Files | `DashMap<ProjectPath, FileEntry>` | Loaded `*.md` and canvas metadata files |
-| Canvases | `DashMap<folder, CanvasMeta>` | Parsed cache, kept in sync with the metadata file |
-| Tree | `RwLock<BTreeMap<ProjectPath, DirEntry>>` | **Every** file and folder, loaded or not |
+| Files | `DashMap<ProjectPath, FileEntry>` | Loaded `*.md` files and the app's files under `.mosaicplus/` |
+| Canvases | `DashMap<folder, CanvasMeta>` | Parsed cache, kept in sync with the canvas file; the root is key `""` |
+| Tree | `RwLock<BTreeMap<ProjectPath, DirEntry>>` | **Every** file and folder, loaded or not. The public `tree()` / `list_dir()` hide `.mosaicplus/` |
 | Queues | persistence `mpsc::Sender`, `broadcast::Sender<DomainEvent>`, ordered `deferred` queue | |
 | Counters | `dirty`, `in_flight`, `uncommitted` (atomics) | |
 
-What is loaded: `*.md` files, canvas metadata (`<folder>/<folder>.json`) and the **project files** listed in
-`PROJECT_FILES` (currently the root `book.json`; add names there to load more), up to **5 MiB**
-(`MAX_LOAD_BYTES`). Larger files, binary files and non-UTF-8 files are listed in the tree and loaded
+What is loaded: the author's `*.md` files and the **app files** (`is_loadable_path`: `.mosaicplus/book.json` and the
+canvas files under `.mosaicplus/canvases/`), up to **5 MiB** (`MAX_LOAD_BYTES`). Any other file under
+`.mosaicplus/` is ignored. Larger files, binary files and non-UTF-8 files are listed in the tree and loaded
 **read-only** (empty content for binary/too large, lossy content for invalid UTF-8). Other files (images,
 `.txt`, …) appear only in the tree.
 
@@ -460,23 +556,27 @@ them).
 #### Public API
 
 **Reads (memory only):** `read_file`, `file_snapshot` (content plus `dirty`, `conflicted`, `read_only`,
-`on_disk_hash`), `list_dir`, `tree`, `get_canvas`, `load_canvas`, `contains`, `conflicted_paths`,
-`dirty_summary`.
+`on_disk_hash`), `list_dir`, `tree`, `is_dir` (the root counts), `get_canvas`, `load_canvas`, `contains`,
+`conflicted_paths`, `dirty_summary`.
 
-A project file that does not exist yet follows the normal rule: `write_file` → `NOT_FOUND`, then `create_file`
-(root-level creation is allowed) and `write_file`.
+**The app folder.** `.mosaicplus/` is managed by the app: `create_dir`, `delete` and `rename` (as source or
+destination) reject any path inside it with `INVALID_PATH`. Its files are still readable and writable by path — the
+frontend keeps the book settings in `.mosaicplus/book.json` that way. An app file that does not exist yet follows the
+normal rule (`write_file` → `NOT_FOUND`, then `create_file` and `write_file`), except that `create_file` does not
+need the parent folders to exist: they are recorded in memory and the persistence worker creates them on disk
+together with the file.
 
 **Mutations**
 
 | Method | Behavior and errors |
 |---|---|
-| `write_file(path, content)` | Replaces content, marks Dirty, enqueues a write. Identical content is a no-op. `NOT_FOUND` if unknown; `UNSUPPORTED` if read-only or in the tree but not loaded. Writing the canvas metadata file refreshes the canvas cache. |
-| `create_file(path)` | Entry starts Dirty with `on_disk_hash = None`; an empty file is queued. `ALREADY_EXISTS`; `NOT_FOUND` if the parent folder is missing. |
-| `create_dir(path)` | Adds the folder to the tree and queues `CreateDir`. Same errors. |
-| `delete(path)` | Removes files, canvases and tree nodes of the whole subtree from memory immediately, fixes counters, queues `Delete` (trash). `NOT_FOUND` if unknown. |
-| `rename(from, to)` | Moves files, tree nodes and cached canvases (rewriting root-relative piece paths). Renaming a **canvas folder** to a different name also renames its metadata file (`<old>.json` → `<new>.json`) and fails with `ALREADY_EXISTS` if that name is taken inside the folder. Dirty entries are re-queued under their new names. Errors: `NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_PATH` (moving a folder into itself, root). Renaming a *piece* does **not** edit the canvas that references it. |
-| `save_canvas(folder, meta)` | Forces `meta.folder`, validates, rejects dangling pieces (`INVALID_METADATA` listing the missing paths), serializes deterministically, updates the cache and writes the metadata file (created if missing). Unchanged JSON queues nothing. `NOT_FOUND` if the folder is not a known directory. **Never touches Git.** |
-| `create_canvas(folder)` | Creates the folder if needed and an empty canvas. `ALREADY_EXISTS` if the metadata file exists. |
+| `write_file(path, content)` | Replaces content, marks Dirty, enqueues a write. Identical content is a no-op. `NOT_FOUND` if unknown; `UNSUPPORTED` if read-only or in the tree but not loaded. Writing a canvas file refreshes the canvas cache. |
+| `create_file(path)` | Entry starts Dirty with `on_disk_hash = None`; an empty file is queued. `ALREADY_EXISTS`; `NOT_FOUND` if the parent folder is missing (app files excepted, see above). |
+| `create_dir(path)` | Adds the folder to the tree and queues `CreateDir`. Same errors; `INVALID_PATH` inside `.mosaicplus/`. |
+| `delete(path)` | Removes files, canvases and tree nodes of the whole subtree from memory immediately, fixes counters, queues `Delete` (trash). **When the path is a folder, its mirror under `.mosaicplus/canvases/` (the folder's canvas and those of its sub-folders) is deleted too.** `NOT_FOUND` if unknown. |
+| `rename(from, to)` | Moves files, tree nodes and cached canvases (rewriting root-relative piece paths). **When a folder is renamed, its canvas mirror is renamed in the same operation** (`Rename(from→to)` then `Rename(.mosaicplus/canvases/from → …/to)`), so nested canvases follow. Stale canvas data already sitting at the destination is dropped first; if the new name is hidden the canvases are dropped. Dirty entries are re-queued under their new names. Errors: `NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_PATH` (moving a folder into itself, root, app folder). Renaming a *piece* does **not** edit the canvas that references it. |
+| `save_canvas(folder, meta)` | `folder` may be the root. Forces `meta.folder`, validates, rejects dangling pieces (`INVALID_METADATA` listing the missing paths), serializes deterministically, updates the cache and writes the canvas file (created if missing). Unchanged JSON queues nothing. `NOT_FOUND` if the folder is not a known directory; `INVALID_PATH` for hidden folders. **Never touches Git.** |
+| `create_canvas(folder)` | `folder` may be the root. Creates the folder if needed and an empty canvas. `ALREADY_EXISTS` if the canvas file exists. |
 | `resolve_conflict(path, KeepMine \| TakeTheirs)` | `KeepMine`: re-reads the disk hash, goes back to Dirty and queues the write. `TakeTheirs`: reloads from disk (or drops the entry if the file is gone). Resolving a non-conflicted file is a no-op. |
 
 **Synchronization:** `on_fs_event(FsEvent)`, `reconcile()`, `invalidate_disk_stamps()`.
@@ -601,27 +701,56 @@ output file atomically.
 
 ```rust
 ExportOptions { source, format: Markdown | Docx, ordering, include_toc, number_chapters, output }
-ExportSource  = Folder(canvas folder) | ExplicitOrder(Vec<ProjectPath>)
-ExportOrdering = Connections (default) | Spatial | Alphabetical
+ExportSource  = Folder(canvas folder, root allowed) | ExplicitOrder(Vec<ProjectPath>)
+ExportOrdering = Connections (default) | Spatial | Alphabetical | ReadingFlow
 ```
 
 **Validation.** `output` must be an absolute path with no `.git` component. If no document remains after
 resolving the source, the export fails with `EXPORT` ("there are no documents to export").
 
-**Choosing and ordering documents** (`resolve_order`)
+**Choosing and ordering documents** (`resolve_order`, and `resolve_reading_flow` for the Book domain)
 
 * `ExplicitOrder`: exactly the given order; missing ones are skipped with `MissingDocument`.
-* `Folder`: loads the canvas (`NOT_FOUND` / `INVALID_METADATA` propagate). Pieces that are not `.md` →
-  `SkippedNonMarkdown`; `.md` pieces that are not loaded → `MissingDocument`; nothing left → `EmptyCanvas`.
-  Ordering:
-  * `Alphabetical`: by path.
-  * `Spatial`: reading order by `(y, x, path)`.
-  * `Connections`: topological order where an arrow means "next" (Kahn's algorithm). Ties and disconnected
-    components are ordered by `(y, x, path)`, so the result is deterministic. Cycles are cut at the smallest
-    remaining piece and reported as `CycleBroken`. Self-loops and duplicate edges are ignored.
+* `Folder`: the folder must exist (`NOT_FOUND` otherwise; the project root always does). A saved canvas is
+  optional: without one, pieces get a default grid layout and no connections. `INVALID_METADATA` propagates.
+  Hidden entries (so `.mosaicplus/`) are never pieces.
+  * **Nodes.** Markdown files are nodes (weight 1). Sub-folders are nodes too: they are resolved recursively
+    (nesting is limited to 128 levels, then `EXPORT`) and their weight is the number of documents they contain;
+    folders without documents are skipped. Files that are not Markdown → `SkippedNonMarkdown` (only when a canvas
+    lists them); `.md` pieces that are not loaded → `MissingDocument`; nothing left → `EmptyCanvas`.
+  * `Alphabetical`: by path. `Spatial`: reading order by `(y, x, path)`.
+  * `Connections` and `ReadingFlow` use the same resolver (an arrow means "next"); `ReadingFlow` exists so the Book
+    domain can ask for the order together with the per-connection report.
 
-**Warnings** (`ExportWarning`, wire `{ "kind": "...", "path": "..." }`): `missing_document`, `empty_canvas`,
-`skipped_non_markdown`, `cycle_broken`.
+**The connection resolver.**
+
+1. A deterministic topological order is computed first; if a cycle remains, the smallest remaining piece (by
+   `(y, x, path)`) is emitted and the backward edges are discarded → `CycleBroken`. Self-loops, duplicate edges and
+   edges to pieces that are not nodes are ignored.
+2. Remaining edges split the graph into **weakly connected components**. More than one → `DisconnectedComponents`.
+   Components are emitted in order of the `(y, x, path)` of their first piece and each stays contiguous.
+3. Inside a component, every path that starts at a source or at a *junction* (a piece with several incoming or
+   outgoing arrows) is a candidate **chain**. Chains are ranked by weight (documents on the chain up to the next
+   junction), then by the `y` of their first piece, then by path. The heaviest chain becomes the main line; a lighter
+   chain that merges into it is inserted **after the merge point**, so its own arrow into the merge is *overridden*.
+   Junction pieces can therefore appear more than once in the result (context for the branch).
+4. Pieces with several outgoing arrows → `Branch`; with several incoming → `Merge`.
+
+**Warnings** (`ExportWarning`, wire `{ "kind": "...", ... }`):
+
+| `kind` | Fields |
+|---|---|
+| `missing_document`, `skipped_non_markdown`, `empty_canvas`, `cycle_broken` | `path` |
+| `branch` | `path`, `targets[]` |
+| `merge` | `path`, `sources[]` |
+| `disconnected_components` | `roots[]` (one representative piece per component) |
+
+**Reading-order report** (`canvas_reading_order`): `ReadingOrderReport { paths, warnings, edge_resolutions }`.
+`paths` are the Markdown document occurrences in reading order (folders expanded, paths may repeat).
+`edge_resolutions` has one `{ connection_id, status: "respected" | "overridden", reason }` per connection of the
+requested canvas, sorted by id; `reason` is `"cycle_resolution"` when the arrow was cut to break a cycle and
+`"dominance_conflict"` when a heavier chain won; it is `null` for respected arrows. The frontend paints overridden
+arrows differently.
 
 **Report:** `ExportReport { documents, total_bytes, warnings }` (`total_bytes` = size of the output file).
 
@@ -742,7 +871,7 @@ errors/timeouts are logged to stderr, then `app.exit(0)` is called and allowed t
 
 ## 6. IPC reference
 
-All commands are invoked through `invokeBackend(command, args)` (a thin wrapper over Tauri's `invoke`). Argument
+The backend registers **36 commands** (`COMMAND_NAMES` in `ipc/mod.rs`). All are invoked through `invokeBackend(command, args)` (a thin wrapper over Tauri's `invoke`). Argument
 names below are the JavaScript names; **rejections are `MosaicErrorPayload`** objects (`{ code, message, details }`)
 which the bridge converts to `MosaicBackendError`. Every command except `project_open`, `project_create`, `project_close` (a no-op
 without a project), `project_recent_*` and `git_clone` fails with `NO_PROJECT_OPEN` when no project is open.
@@ -771,18 +900,21 @@ without a project), `project_recent_*` and `git_clone` fails with `NO_PROJECT_OP
 | `file_snapshot` | `path` | `FileDto` | Content plus `{ on_disk_hash, dirty, conflicted, read_only }`. |
 | `file_write` | `path`, `content` | `void` | Memory first; saved in the background. `NOT_FOUND`, `UNSUPPORTED` (read-only / not loaded). Call it on every edit — the backend coalesces. |
 | `file_create` | `path` | `void` | `ALREADY_EXISTS`, `NOT_FOUND` (missing parent). |
-| `file_rename` | `from`, `to` | `void` | Files or folders; canvas folder renames carry the metadata file. `NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_PATH`. |
-| `file_delete` | `path` | `void` | Recursive; disk side goes to the OS trash. |
-| `file_list` | `dir` | `DirEntryDto[]` | Direct children; `""` or `"."` is the root. |
-| `dir_create` | `path` | `void` | `ALREADY_EXISTS`, `NOT_FOUND`. |
+| `file_rename` | `from`, `to` | `void` | Files or folders; a renamed folder takes its canvases with it. `NOT_FOUND`, `ALREADY_EXISTS`, `INVALID_PATH` (also for anything inside `.mosaicplus/`). |
+| `file_delete` | `path` | `void` | Recursive; disk side goes to the OS trash; canvases of deleted folders are deleted too. `INVALID_PATH` inside `.mosaicplus/`. |
+| `file_list` | `dir` | `DirEntryDto[]` | Direct children; `""` or `"."` is the root. `.mosaicplus/` is never listed. |
+| `dir_create` | `path` | `void` | `ALREADY_EXISTS`, `NOT_FOUND`, `INVALID_PATH` inside `.mosaicplus/`. |
 | `file_resolve_conflict` | `path`, `resolution` (`"keep_mine"` \| `"take_theirs"`) | `void` | No-op if the file is not conflicted. |
 
 ### 6.3 Canvas
 
+`folder` is a project-relative folder; **`""` is the project root**, which has a canvas like any other folder.
+
 | Command | Arguments | Returns | Errors / notes |
 |---|---|---|---|
-| `canvas_load` | `folder` | `CanvasMeta` | `NOT_FOUND` (no metadata file), `INVALID_METADATA`. Tolerates dangling pieces. |
-| `canvas_save` | `folder`, `meta` | `void` | Validates; rejects dangling pieces and invalid values with `INVALID_METADATA`. Never touches Git. |
+| `canvas_load` | `folder` | `CanvasMeta` | `NOT_FOUND` (no canvas saved yet), `INVALID_METADATA`. Tolerates dangling pieces. |
+| `canvas_reading_order` | `folder` | `ReadingOrderReport` | Reading flow of the folder's graph, from memory; works without a saved canvas ([§5.8](#58-export)). `NOT_FOUND` if the folder does not exist. |
+| `canvas_save` | `folder`, `meta` | `void` | Validates; rejects dangling pieces and invalid values with `INVALID_METADATA`; `INVALID_PATH` for hidden folders. Never touches Git. |
 | `canvas_create` | `folder` | `CanvasMeta` | Creates the folder if needed; `ALREADY_EXISTS` if a canvas is already there. |
 
 ### 6.4 Git
@@ -812,7 +944,7 @@ without a project), `project_recent_*` and `git_clone` fails with `NO_PROJECT_OP
 ```ts
 ExportOptions = {
   source: { type: "folder"; folder: string } | { type: "explicit_order"; paths: string[] };
-  ordering?: "connections" | "spatial" | "alphabetical";  // default "connections"
+  ordering?: "connections" | "spatial" | "alphabetical" | "reading_flow";  // default "connections"
   include_toc?: boolean;       // default false
   number_chapters?: boolean;   // default false
   output: string;              // absolute path on the machine running the app
@@ -859,6 +991,8 @@ Defined in `src/backend/types.ts`; the Rust side serializes to exactly these sha
 | `BlameLine` | `line_number`, `commit`, `author`, `timestamp`, `content` |
 | `PushReport` / `PullReport` | `updated, commits_pushed` / `updated, commits_pulled, conflicts[]` |
 | `ExportReport` | `documents`, `total_bytes`, `warnings[]` |
+| `ReadingOrderReport` | `paths[]`, `warnings[]`, `edge_resolutions[]` |
+| `EdgeResolution` | `connection_id`, `status: "respected"\|"overridden"`, `reason: string \| null` |
 | `ReconcileReport` | `scanned`, `drift_resolved`, `conflicts` |
 | `FileDto` | `path`, `content`, `on_disk_hash`, `dirty`, `conflicted`, `read_only` |
 | `RecentProject` | `path`, `name`, `last_opened_ms`, `exists` |
@@ -892,13 +1026,14 @@ Typing 100 characters in a second produces 100 `file_write` calls, **one** disk 
 
 Had the file been Clean, the change would simply have been reloaded with `external_change: Modified`.
 
-### 7.3 Renaming a canvas folder
+### 7.3 Renaming a folder that has canvases
 
-`file_rename("chapters", "story")` → memory: files, tree and the cached canvas (paths rewritten) move;
-`chapters/chapters.json` becomes `story/story.json` → queue: `Rename(chapters→story)`, then
-`Rename(story/chapters.json→story/story.json)`; pending writes under the old names are flushed *before* the
-rename by the worker; dirty entries are re-queued under their new names. The canvas keeps loading because its
-file stores piece paths relative to its folder.
+`file_rename("chapters", "story")` → memory: files, tree and the cached canvases (paths rewritten) move, and so
+does the canvas mirror (`.mosaicplus/canvases/chapters/**` → `.mosaicplus/canvases/story/**`) → queue:
+`Rename(chapters→story)`, then `Rename(.mosaicplus/canvases/chapters → .mosaicplus/canvases/story)`; pending writes
+under the old names are flushed *before* the renames by the worker; dirty entries are re-queued under their new
+names. Canvases keep loading because they store piece paths relative to their folder. Deleting a folder is
+symmetrical: `Delete(chapters)` then `Delete(.mosaicplus/canvases/chapters)` (both to the OS trash).
 
 ### 7.4 Commit
 
@@ -926,10 +1061,32 @@ final flush → stop worker. At application exit the same sequence runs with `fo
 
 ## 8. On-disk formats
 
-### 8.1 Canvas metadata — `<folder>/<folder>.json`
+### 8.1 Project layout — everything the app writes lives in `.mosaicplus/`
+
+```text
+<project>/
+├── .git/                                       # real Git repository
+├── .mosaicplus/                                # app data (hidden from the author's tree; commit it)
+│   ├── book.json                               # Book settings (written by the frontend)
+│   └── canvases/
+│       ├── .canvas.json                        # canvas of the project root
+│       └── <folder>/
+│           ├── .canvas.json                    # canvas of <folder>
+│           └── <sub-folder>/.canvas.json       # …the tree mirrors the project's folders
+├── <folder>/…                                  # the author's files, nothing else
+└── intro.md
+```
+
+* `.mosaicplus/` is meant to be **committed**: canvases are versioned together with the text, and a clone opens
+  with every canvas in place.
+* Renaming or deleting a folder renames or deletes its mirror in the same operation ([§7.3](#73-renaming-a-folder-that-has-canvases)).
+* There is no compatibility with the former layout (`<folder>/<folder>.json` and a root `book.json`): those files
+  are ordinary, ignored files now.
+
+### 8.2 Canvas file — `.mosaicplus/canvases/<folder>/.canvas.json`
 
 Sorted keys, 2-space indentation, LF, trailing newline; numbers are written as floating point; piece and
-connection paths are relative to the canvas folder.
+connection paths are relative to the canvas folder (for the root canvas, root-relative).
 
 ```json
 {
@@ -948,18 +1105,24 @@ connection paths are relative to the canvas folder.
 Note: the **file** uses camelCase keys (`schemaVersion`, `viewState`, `panX`); the **wire** format used over IPC
 uses snake_case (`schema_version`, `view_state`, `pan_x`).
 
-### 8.2 Temporary files
+### 8.3 Book settings — `.mosaicplus/book.json`
+
+Written by the frontend through `file_write` (debounced); the backend only stores it. Current shape:
+`{ "version": 2, "sourceFolder": "chapters" | "" | null, "includeToc": true, "numberChapters": true }`, where
+`sourceFolder` is the canvas whose graph defines the manuscript (`""` is the project root, `null` is none).
+
+### 8.4 Temporary files
 
 Atomic writes create `.mosaic-tmp-*` files next to the target. They are ignored by the watcher, by scans and by
 Git (the rule is added to `.git/info/exclude`, never to `.gitignore`).
 
-### 8.3 Git refs created by the backend
+### 8.5 Git refs created by the backend
 
 | Ref | Purpose |
 |---|---|
 | `refs/mosaic/pre-restore/<unix-ts>[-n]` | Safety snapshot taken before each restore |
 
-### 8.4 Recent projects — `<app config dir>/recent_projects.json`
+### 8.6 Recent projects — `<app config dir>/recent_projects.json`
 
 ```json
 [ { "path": "/home/ana/My Book", "name": "My Book", "last_opened_ms": 1730000000000 } ]
@@ -1015,10 +1178,10 @@ Tests use much shorter intervals through `ProjectConfig`.
 
 | Suite | What it proves |
 |---|---|
-| Unit tests (138) | `error` shapes · `paths` rejection/normalization/serde · `fs` atomic writes, permissions, hashing, classification, scan, symlink defense, real watcher · `canvas` round-trip, determinism, migration, validation, diff · `persist` coalescing, debounce/max-wait, flush, drift, retries, ordering, shutdown/cancel, symlink refusal · `store` state machine, counters, rename/delete recursion, back-pressure ordering, conflicts, reconcile, canvas rules · `git` against temp repos and a local bare remote (diverged merge, aborted conflicts, restore snapshot, parallel checkout, auth redaction/provider) · `export` ordering, numbering, TOC anchors, DOCX validity · `project` integration with real worker/watcher/git |
+| Unit tests (166) | `error` shapes · `paths` rejection/normalization/serde and the `.mosaicplus/` layout mapping · `fs` atomic writes, permissions, hashing, classification, scan, symlink defense, real watcher · `canvas` round-trip (including the root canvas), determinism, version check, validation, diff · `persist` coalescing, debounce/max-wait, flush, drift, retries, ordering, shutdown/cancel, symlink refusal · `store` state machine, counters, rename/delete recursion, back-pressure ordering, conflicts, reconcile, canvas rules, the hidden and protected app folder, root canvas, canvas mirror on rename/delete · `git` against temp repos and a local bare remote (diverged merge, aborted conflicts, restore snapshot, parallel checkout, auth redaction/provider) · `export` ordering, reading flow (chains, merges, cycles, components, edge resolutions), numbering, TOC anchors, DOCX validity · `project` integration with real worker/watcher/git, JSON files only inside `.mosaicplus/` on disk, canvases surviving a reopen, folder rename/delete moving or removing canvases on disk, export of the project root |
 | `tests/architecture.rs` (4) | Dependency graph, `tauri` only in `ipc`, `std::fs` only in `fs` (+2 exceptions), no panicking shortcuts or `unsafe` in production code |
-| `tests/contract.rs` (8) | JSON keys of every wire type vs `types.ts`; enum values vs TS unions; error codes (exact set); event tags; every command in `commands.ts` exists, is registered, and has the same argument names |
-| `tests/e2e.rs` (1) | create → canvas → edit → flush → commit → export (arrow order, MD + DOCX) → external edit → canvas rename → restore → close with unsaved edit → reopen |
+| `tests/contract.rs` (9) | JSON keys of every wire type vs `src/backend/types.ts`; enum values vs TS unions; error codes (exact set); event tags; every command in `commands.ts` exists, is registered, and has the same argument names; `src/lib/paths.ts` and `paths::layout` agree on the `.mosaicplus/` layout. The tests read the real frontend files — there are no copies to keep in sync |
+| `tests/e2e.rs` (1) | create → canvas → edit → flush → commit → export (arrow order, MD + DOCX) → external edit → canvas folder rename (mirror moves) → restore → close with unsaved edit → reopen |
 
 ```bash
 cargo fmt --check
@@ -1026,8 +1189,14 @@ cargo clippy --all-targets -- -D warnings
 cargo clippy --lib -- -D warnings -W clippy::unwrap_used -W clippy::expect_used \
                       -W clippy::panic -W clippy::indexing_slicing
 cargo test --lib --test architecture --test contract --test e2e      # with Tauri
-cargo test --no-default-features                                     # domain only
+cargo test --no-default-features --lib                               # domain only, no WebKit
 ```
+
+**Definition of done** for a backend change: the gates above pass on Linux; no platform-specific code path exists
+without a `#[cfg]` and a test; and the end-to-end journey still passes — create a project → create folders and
+canvases (root included) → create and edit pieces → autosave reaches the disk → commit → edit externally while
+clean (event) and while dirty (conflict, resolved both ways) → commit → restore an older version → export Markdown
+and DOCX → close with pending writes flushed.
 
 Not covered by automated tests: launching a real window and a real IPC round-trip, Windows/macOS behavior, and
 remote Git over HTTPS/SSH.
@@ -1041,8 +1210,8 @@ remote Git over HTTPS/SSH.
 1. Implement the domain behavior in `store`/`project` (with tests).
 2. Add a `#[tauri::command] pub async fn …` in the matching file under `ipc/commands/` (with a doc comment).
 3. Add it to `COMMAND_NAMES` and to the `generate_handler!` list in `ipc/mod.rs`.
-4. Add the wrapper to `commands.ts` (and any new type to `types.ts`), then copy both to
-   `tests/fixtures/`. `tests/contract.rs` fails if the names or argument names do not match.
+4. Add the wrapper to `src/backend/commands.ts` (and any new type to `types.ts`). `tests/contract.rs` reads those
+   files directly and fails if the command names or argument names do not match.
 
 ### Add an event
 
@@ -1052,9 +1221,15 @@ Add a `DomainEvent` variant (with `#[serde(tag = "type", rename_all = "snake_cas
 
 ### Add a canvas schema version
 
-Bump `CURRENT_SCHEMA_VERSION`, add `v1_to_v2(Value) -> Value` and one `match` arm in `canvas/migrate.rs`, extend
-the on-disk struct in `canvas/schema.rs`, and add a migration test. Older files are migrated on load; the file on
-disk is rewritten with the new version at the next save.
+Today only version 1 is read and there is no migration code. To introduce version 2: bump
+`CURRENT_SCHEMA_VERSION`, extend the on-disk struct in `canvas/schema.rs`, and — if existing projects must keep
+opening — add a small migration step in `CanvasMeta::from_json` that upgrades older files before validation (the file
+is rewritten with the new version at the next save), with a test for each supported old version.
+
+### Change where the app keeps its files
+
+Only `paths/layout.rs` knows the layout. Change it there, update `src/lib/paths.ts` (the contract test compares the
+two), and decide what happens to files in the old layout (today: they are ignored).
 
 ### Provide Git credentials
 
@@ -1093,13 +1268,20 @@ const stop = await listenBackendEvents({
 // Editing: call on every change; the backend debounces and coalesces
 await backend.files.write("chapters/one.md", text);
 
-// Resolving a conflict (extra commands from frontend-patch)
+// Resolving a conflict
 await backend.files.resolveConflict("chapters/one.md", "keep_mine"); // or "take_theirs"
 
 // Canvas
 const meta = await backend.canvas.load("chapters");
 meta.pieces["chapters/one.md"].x = 120;
 await backend.canvas.save("chapters", meta);
+
+// The project root has a canvas too: folder ""
+const rootCanvas = await backend.canvas.load("").catch(() => null); // NOT_FOUND until it is first saved
+
+// Reading order of a canvas (what the Book domain shows), with per-arrow status
+const flow = await backend.canvas.readingOrder("chapters");
+flow.edge_resolutions.filter((r) => r.status === "overridden");
 
 // Commit (flushes first)
 await backend.git.commit("First draft", { name: "Ana", email: "ana@example.com" });
@@ -1136,10 +1318,14 @@ stop(); // remove listeners
 * **Canvas diff** ignores size, collapsed state and viewport.
 * **`file_history`** does not follow renames.
 * **DOCX:** the table of contents is a plain list (no page numbers or Word field); raw HTML in Markdown is dropped.
-* **Memory model:** only `.md` files, canvas metadata and the `PROJECT_FILES` (root `book.json`) are editable
+* **Memory model:** only `.md` files and the app files in `.mosaicplus/` (book settings, canvases) are editable
   through the store; other files are visible in the tree but cannot be read or written through the IPC file commands.
 * **`behind`** only changes on pull (there is no fetch-only command).
-* **No canvas for the project root** (the metadata name derives from the folder name).
+* **Hidden folders have no canvas** (a folder whose name starts with `.` is not part of the structure).
+* **No backward compatibility** with the former file layout or with canvas schema v0 while the application is in its
+  test phase.
+* **Reading flow may repeat pieces:** junction pieces are repeated as context for lighter branches, and a heavier
+  chain can override an arrow (reported in `edge_resolutions`).
 * **Large/binary files** (> 5 MiB, non-UTF-8, binary) are read-only.
 * **One project at a time** per application instance.
 * **Platforms:** developed and tested on Linux; the path handling and watcher code are written to be portable but

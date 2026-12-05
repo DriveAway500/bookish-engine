@@ -55,7 +55,7 @@ The frontend talks to the Rust backend exclusively through the typed bridge in `
 
 ### Requirements
 
-- Node.js 18+ and npm
+- Node.js 20.19+ (or 22.12+) and npm — required by Vite 7
 - A Tauri shell (Rust) that loads the Vite dev server and registers the commands/events used by `src/backend/`
 
 ### Scripts
@@ -64,10 +64,13 @@ The frontend talks to the Rust backend exclusively through the typed bridge in `
 npm install
 npm run dev         # Vite dev server on http://localhost:1420 (strict port)
 npm run typecheck   # tsc --noEmit
-npm run lint        # eslint src (includes the layer-boundary rules)
 npm run build       # tsc --noEmit && vite build
 npm run preview     # preview the production build
+npm run tauri dev   # the full desktop app (needs the Rust toolchain and the Tauri system libraries)
 ```
+
+The project ships no ESLint setup (see [§5.3](#53-enforcement)); `typecheck` and `build` are the frontend's gates, and the
+Rust crate has its own test suite (`Backend-Doc.md` §11).
 
 ### Tauri plugins required
 
@@ -88,18 +91,17 @@ Register both in the Rust shell and allow them in the Tauri capabilities file.
 
 |Concern|Library|
 |---|---|
-|Framework|React 18, TypeScript 5.6 (strict), Vite 5|
+|Framework|React 18, TypeScript 5.6 (strict), Vite 7 with `@vitejs/plugin-react` 5|
 |State|Zustand 4 (`devtools`, `persist`)|
 |UI primitives|Radix UI (`dropdown-menu`, `context-menu`, `dialog`, `switch`) + Tailwind CSS 3|
 |Resizable layout|`react-resizable-panels` 2.x|
 |Drag and drop|`@dnd-kit/core`, `sortable`, `utilities`|
 |Editor|CodeMirror 6 (`state`, `view`, `commands`, `language`, `lang-markdown`, `@lezer/highlight`)|
-|Validation|`zod` (persisted UI config, `book.json`)|
+|Validation|`zod` 4 (persisted UI config, `.mosaicplus/book.json`)|
 |Toasts|`sonner`|
 |Icons|`lucide-react`|
 |Fonts|`@fontsource-variable/inter`, `lora`, `jetbrains-mono` (bundled, works offline)|
 |Utilities|`clsx`, `tailwind-merge`|
-|Lint|ESLint 9, `typescript-eslint`, `eslint-plugin-react-hooks`, `eslint-plugin-boundaries`|
 
 Explicitly **not** used: React Router, TanStack Query, Redux.
 
@@ -123,7 +125,7 @@ src/
 │  ├─ commands.ts  events.ts  errors.ts  invoke.ts  types.ts  index.ts
 │
 ├─ platform/                 Thin wrappers over Tauri plugins (dialog, opener)
-├─ lib/                      Pure helpers (paths, words, time, diff parser, markdown renderer, utils)
+├─ lib/                      Pure helpers (paths incl. the `.mosaicplus/` constants, words, time, diff parser, markdown renderer, utils)
 │
 ├─ state/                    L1 — Zustand stores
 │  ├─ project.ts  editor.ts  structure.ts  versions.ts  book.ts
@@ -140,7 +142,7 @@ src/
 │  └─ ui/        button, dialog, menu, switch, misc (L4 primitives)
 │
 └─ domains/                  L3 — feature components
-   ├─ structure/ StructureDomain, FolderTree, Canvas, Piece, Connection, CanvasToolbar, geometry
+   ├─ structure/ StructureDomain, FolderTree, Canvas, Piece, Connection, CanvasNavigator, CanvasToolbar, geometry
    ├─ versions/  VersionsDomain, CommitTree, CommitNode, CommitDetail, DiffView,
    │             CreateVersionModal, VersionsActionBar
    └─ book/      BookDomain, BookActionBar, ReadingOrder, Manuscript, ExportModal
@@ -174,27 +176,28 @@ L0  backend/*                     Typed Tauri bridge (existing)
 
 ### 5.3 Enforcement
 
-`eslint.config.js` uses two complementary mechanisms:
+The layer rules are a convention upheld in review: this package ships **no ESLint configuration** (no
+`eslint.config.js`, no `lint` script), so nothing fails automatically when a domain component imports `@/backend`.
+Two things keep the code honest in practice: `tsc --noEmit` catches the type-level consequences, and the dependency
+direction is small enough to check by search (`grep -rn "@/backend\|@tauri-apps" src/domains src/shared` must return
+nothing).
 
-- **`boundaries/element-types`** (`eslint-plugin-boundaries`) with `default: "disallow"` and an explicit allow-list per element type:
-    
-    |From|May import|
-    |---|---|
-    |`backend`|backend|
-    |`platform`|platform, lib|
-    |`lib`|lib|
-    |`state`|state, backend, platform, lib|
-    |`hooks`|hooks, state, backend, platform, lib|
-    |`ui`|ui, lib|
-    |`shared`|shared, ui, state, hooks, platform, lib|
-    |`domains`|domains, shared, ui, state, hooks, lib, platform|
-    |`app`|everything|
-    |`entry` (`main.tsx`)|app, state, lib|
-    
-- **`no-restricted-imports`** on `domains/**` and `shared/**`, blocking `@/backend`, `**/backend/*` and `@tauri-apps/*`. This works even if the import resolver cannot resolve aliases.
-    
+If you want the rules enforced mechanically, add ESLint with `eslint-plugin-boundaries` (`default: "disallow"` plus an
+allow-list per element type) and `no-restricted-imports` on `domains/**` and `shared/**`. The allow-list that
+matches the rules above is:
 
-Quick check that the rule works: add `import { fileApi } from "@/backend"` to any file in `src/domains/` and run `npm run lint` — it must fail.
+|From|May import|
+|---|---|
+|`backend`|backend|
+|`platform`|platform, lib|
+|`lib`|lib|
+|`state`|state, backend, platform, lib|
+|`hooks`|hooks, state, backend, platform, lib|
+|`ui`|ui, lib|
+|`shared`|shared, ui, state, hooks, platform, lib|
+|`domains`|domains, shared, ui, state, hooks, lib, platform|
+|`app`|everything|
+|`entry` (`main.tsx`)|app, state, lib|
 
 ### 5.4 Avoiding circular store dependencies
 
@@ -241,7 +244,7 @@ While booting, a centered logo is shown (no full-page spinner).
 
 `projectStore.close()`:
 
-1. `runBeforeClose()` — editor flushes all buffers, structure flushes the canvas, book flushes a pending `book.json` write.
+1. `runBeforeClose()` — editor flushes all buffers, structure flushes the canvas, book flushes a pending `.mosaicplus/book.json` write.
 2. `projectApi.flush()` then `projectApi.close()`.
 3. `runClosed()` — every store resets its project-bound state; the editor panel is hidden.
 4. `lastProjectPath` is cleared; `info` becomes `null` → the picker is shown.
@@ -331,17 +334,26 @@ clean ──setBuffer──▶ pending ──(300 ms)──▶ saving ──file
 
 ### 7.3 `structureStore` (`state/structure.ts`) — persists `selectedFolder` only
 
-**State:** `selectedFolder`, `canvas` (`CanvasMeta \| null`), `canvasDirty`, `canvasLoading`, `selection` (piece paths), `tool` (`"select" \| "hand"`), `excerpts[path]` (`{ title, excerpt, words }`).
+**`selectedFolder`** is `null` when nothing is selected, **`""` for the project root** and a project-relative path for
+any other folder. The root has a real canvas, exactly like every other folder, so code must compare with
+`=== null` (never test it for truthiness).
+
+**State:** `selectedFolder`, `canvas` (`CanvasMeta \| null`), `canvasDirty`, `canvasLoading`, `edgeResolutions`
+(per-connection status from the reading flow), `selection` (piece paths), `tool` (`"select" \| "hand"`),
+`excerpts[path]` (`{ title, excerpt, words }`).
 
 **Actions**
 
 |Action|Behavior|
 |---|---|
-|`selectFolder(folder, files?)`|**Awaits `flush()` first** so no edits are lost, then loads the canvas|
+|`selectFolder(folder, files?)`|**Awaits `flush()` first** so no edits are lost, then loads the canvas (`canvasApi.load`; `NOT_FOUND` means "no canvas saved yet" and starts from an empty one). `files` are the folder's direct pieces (see `canvasEntriesForFolder`)|
 |`reloadCanvas()`|Flush then reload the current folder|
+|`recreateFromVirtualLayout()`|Rewrites the canvas file from the in-memory layout (the "Retry"/repair path)|
+|`renamePaths(from, to)` / `removePaths(path)`|Keep the canvas, selection and excerpts consistent after a rename/delete in the tree|
 |`updatePiece`, `addPiece`, `removePiece`|Mutate pieces (removal also drops attached connections)|
 |`addConnection`, `updateConnection`, `removeConnection`|Connection ids are `max(id) + 1`|
 |`setViewState(pan, zoom)`|Stored in `canvas.view_state`|
+|`refreshEdgeResolutions()`|Debounced `canvasApi.readingOrder(folder)`; fills `edgeResolutions` so overridden arrows can be painted|
 |`setSelection`, `setTool`|UI state|
 |`loadExcerpts`, `patchExcerpt`|Card previews|
 |`flush()`|Save now|
@@ -353,7 +365,9 @@ clean ──setBuffer──▶ pending ──(300 ms)──▶ saving ──file
 - On failure the dirty flag is restored and the error is reported.
 - There is no backend event for canvas saves — the resolved promise is the confirmation.
 
-**Virtual layout.** Markdown files directly inside the selected folder that are missing from `canvas.pieces` are laid out in a 3-column grid _in memory only_. They become persisted the first time the canvas is edited.
+**Virtual layout.** Markdown files and non-empty directories that are direct children of the selected folder and are
+missing from `canvas.pieces` are laid out in a 3-column grid _in memory only_. They become persisted the first time the
+canvas is edited. The same applies to a folder (or the project root) that has no canvas file yet.
 
 ### 7.4 `versionsStore` (`state/versions.ts`)
 
@@ -375,29 +389,40 @@ clean ──setBuffer──▶ pending ──(300 ms)──▶ saving ──file
 |`restore(id)`|`gitApi.restore`, toast, reload log|
 |`onUncommittedChanged()`|300 ms debounce, probes HEAD with `log(1, 0)` and reloads only if HEAD moved|
 
-Diff loading is protected by a token so a slow response never overwrites a newer selection. The parent of commit _N_ is the next entry in the log (history is treated as linear). The root commit has no parent: `isRoot` is set and no diff is requested.
+Diff loading is protected by a token so a slow response never overwrites a newer selection. A commit's diff is taken against its first parent (`CommitInfo.parents[0]`). A commit without parents is the root commit: `isRoot` is set and no diff is requested.
 
 ### 7.5 `bookStore` (`state/book.ts`)
 
-**State:** `readingOrder`, `draftOrder` (non-null only in reorder mode), `includeToc`, `numberChapters`, `readingView`, `originLabels`, `saving`, `exporting`, `loaded`, `docs[path]` (`{ text, title, words }`).
+The manuscript is **generated from a canvas graph**: the author picks a source canvas (any folder, or the project
+root) and the backend resolves its reading order from the pieces and arrows. The Book domain does not reorder files by
+hand.
 
-**`book.json`** (validated with zod; invalid content falls back to an empty reading order and shows a warning toast):
+**State:** `sourceFolder` (`string \| null`; `""` is the project root), `readingOrder` (document occurrences, paths may
+repeat), `orderFolder`, `orderLoading`, `orderWarnings` (`ExportWarning[]`), `includeToc`, `numberChapters`,
+`readingView`, `originLabels`, `saving`, `exporting`, `loaded`, `docs[path]` (`{ text, title, words }`).
+
+**`.mosaicplus/book.json`** (validated with zod; invalid content falls back to the defaults and shows a warning toast):
 
 ```json
-{ "version": 1, "readingOrder": ["manuscript/front-matter/title.md", "..."], "includeToc": true, "numberChapters": true }
+{ "version": 2, "sourceFolder": "manuscript", "includeToc": true, "numberChapters": true }
 ```
+
+Files with `version: 1` (the former manual `readingOrder`) still load, but carry no source canvas.
 
 |Action|Behavior|
 |---|---|
-|`load()`|Reads and validates `book.json`, then loads documents|
-|`enterReorder()` / `exitReorder(save)`|Draft copy of the order; saving commits it and persists|
-|`move(from, to)`|Applies to the draft in reorder mode, otherwise to the live order (persisted)|
-|`addFile`, `removeFile`, `setOptions`|Mutate and persist|
+|`load()`|Reads and validates the book file (a missing file means defaults), then regenerates the order|
+|`selectSource(folder)`|Chooses the source canvas, persists it and reloads the order|
+|`refreshOrder()`|Flushes the structure store if it shows the same folder, calls `canvasApi.readingOrder(sourceFolder)`, stores `paths` and `warnings`, then loads the documents. Protected by a request id so a slow answer never overwrites a newer one|
+|`renamePaths(from, to)` / `removePaths(path)`|Follow tree renames/deletes (a deleted source clears the selection)|
+|`setOptions(patch)`|`includeToc`, `numberChapters` — persisted|
 |`toggleReadingView`, `toggleOriginLabels`|View flags|
 |`loadDocs`, `patchDoc`|Document cache (patched live while typing)|
-|`export(format, output)`|Flushes pending persistence, then calls `exportApi.markdown`/`docx` with an `explicit_order` source; toasts the result|
+|`export(format, output)`|Refreshes the order, flushes pending persistence, then calls `exportApi.markdown`/`docx` with `source: { type: "folder", folder: sourceFolder }` and `ordering: "reading_flow"`; toasts the result|
 
-Persistence is debounced (400 ms) and **serialized** through a promise chain so writes never overlap. If `fileApi.write("book.json")` fails (file missing), it falls back to `fileApi.create` then write.
+Persistence is debounced (400 ms) and **serialized** through a promise chain so writes never overlap. If
+`fileApi.write(BOOK_FILE)` fails with `NOT_FOUND` (the file does not exist yet) it falls back to `fileApi.create` and
+writes again; the backend creates `.mosaicplus/` on demand.
 
 ### 7.6 `uiConfigStore` (`state/uiConfig.ts`) — persisted in `localStorage` (`mosaicplus.ui`)
 
@@ -438,13 +463,19 @@ Central error funnel `report(error, context?)` and the current `banner`. See [15
 
 |API|Commands|
 |---|---|
-|`projectApi`|`open`, `create`, `close`, `flush`, `dirtySummary`|
-|`fileApi`|`read`, `write`, `create`, `rename`, `delete`, `list`, `tree`|
-|`canvasApi`|`load(folder)`, `save(folder, meta)`|
-|`gitApi`|`status`, `commit`, `log`, `diff`, `fileHistory`, `blame`, `checkoutParallel`, `restore`, `clone`, `push`, `pull`|
+|`projectApi`|`open`, `create`, `close`, `flush`, `dirtySummary`, `reconcile`, `recentList`, `recentRemove`|
+|`fileApi`|`read`, `write`, `create`, `rename`, `delete`, `list`, `tree`, `snapshot`, `createDir`, `resolveConflict`|
+|`canvasApi`|`load(folder)`, `readingOrder(folder)`, `save(folder, meta)`, `create(folder)` — `folder` may be `""` (the project root)|
+|`gitApi`|`status`, `commit`, `log`, `diff`, `fileHistory`, `blame`, `fileAt`, `checkoutParallel`, `restore`, `clone`, `push`, `pull`|
 |`exportApi`|`markdown(opts)`, `docx(opts)`|
 
-Errors are normalized into `MosaicBackendError` with a stable `code` (`IO`, `INVALID_PATH`, `INVALID_METADATA`, `GIT`, `CONFLICT`, `NOT_A_PROJECT`, `AUTH_REQUIRED`, `EXPORT`, `INTERNAL`).
+The app's own files are addressed by path through `fileApi` (`BOOK_FILE`) and `canvasApi` (canvases); the helpers
+`APP_DIR`, `BOOK_FILE`, `canvasFilePath(folder)`, `isAppPath(path)` and `canvasFolders(tree)` live in `lib/paths.ts` and
+mirror the backend layout (`.mosaicplus/…`). The backend never lists `.mosaicplus/` in the tree.
+
+Errors are normalized into `MosaicBackendError` with a stable `code` (`IO`, `INVALID_PATH`, `INVALID_METADATA`,
+`NOT_FOUND`, `ALREADY_EXISTS`, `UNSUPPORTED`, `GIT`, `CONFLICT`, `NOT_A_PROJECT`, `NO_PROJECT_OPEN`, `AUTH_REQUIRED`,
+`EXPORT`, `INTERNAL`).
 
 ### 8.2 Events and `EventsBridge`
 
@@ -453,11 +484,13 @@ Errors are normalized into `MosaicBackendError` with a stable `code` (`IO`, `INV
 |Event|Reaction|
 |---|---|
 |`file:saved`|`editorStore.onFileSaved(path)`|
-|`file:external-change`|`editorStore.onExternalChange(path, kind)` + `projectStore.refreshTree()`|
+|`file:save-failed`|`editorStore.onSaveFailed(path, kind, message)`; an error toast when the failure has no path (and is not a drift)|
+|`file:external-change`|`editorStore.onExternalChange(path, kind)`; on `Removed`, `structureStore.removePaths` and `bookStore.removePaths` (except for the book file and the open canvas file); then `projectStore.refreshTree()` and, when the change concerns the open canvas (its file `canvasFilePath(folder)` or a created/removed entry inside the folder — the root counts) and it has no unsaved edits, the canvas is reloaded; the same test on the Book source refreshes the reading order; a change to `BOOK_FILE` reloads the book settings|
 |`file:conflict`|`conflictsStore.push(event)` + warning toast|
 |`project:dirty-changed`|`projectStore.onDirtyChanged(count)`|
 |`project:uncommitted-changed`|`projectStore.onUncommittedChanged(count)` (refreshes git status) **and** `versionsStore.onUncommittedChanged()` (keeps the commit tree fresh without a manual refresh)|
 |`project:tree-changed`|`projectStore.onTreeChanged()`|
+|`project:resync`|Reloads tree, dirty counter and git status, re-reads clean open tabs (discarding those whose file is gone), reloads the selected canvas if it has no unsaved edits, and reloads the book settings|
 
 The effect handles React StrictMode double-mounting with a `cancelled` flag so listeners never leak.
 
@@ -476,15 +509,15 @@ All hooks live in `src/hooks/` and are re-exported from `hooks/index.ts`.
 |Hook|Returns|Responsibility|
 |---|---|---|
 |`useOpenFile()`|`(path, opts?) => Promise<tabId \| null>`|**Rule 1.** Opens/activates a tab, shows the editor, dispatches `mosaic:focus-editor` so CodeMirror takes focus|
-|`useSelectFolder()`|`(folder) => Promise<void>`|Computes the folder's Markdown files from the tree and calls `structureStore.selectFolder` (which flushes first)|
+|`useSelectFolder()`|`(folder) => Promise<void>`|Computes the folder's pieces from the tree (`canvasEntriesForFolder`: Markdown files and directories containing Markdown; hidden entries excluded; `""` is the project root) and calls `structureStore.selectFolder` (which flushes first)|
 |`useCommitFlow()`|`{ author, changedFiles, busy, submit(message) }`|Flushes editor, canvas and backend, then `createCommit`; refreshes git status. The **only** path to a commit|
-|`useSync()`|`{ state, unpushed, busy, send, receive, reload }`|`state` is `"synced" \| "ahead" \| "conflict"`. `receive` routes pull conflicts to `conflictsStore` and refreshes tree/status|
+|`useSync()`|`{ state, label, ahead, behind, upstream, busy, send, receive, reload }`|`state` is `"synced" \| "ahead" \| "behind" \| "diverged" \| "conflict" \| "no-remote"`, derived from `gitStatus.ahead/behind/upstream`; `label` is the text for the sync chip. `receive` routes pull conflicts to `conflictsStore` and refreshes tree/status; `reload` re-syncs stores after a pull|
 |`useExportBook()`|`{ exportBook(format), exporting }`|Shows the native "save as" dialog, then `bookStore.export`|
 |`useConflictResolution()`|`{ conflicts, active, setActive, keepMine, keepDisk, later }`|Wraps `conflictsStore` with toasts|
-|`useProjectPicker()`|`{ loading, openExisting, createNew, cloneRepo, closeProject }`|Folder dialogs + project lifecycle|
+|`useProjectPicker()`|`{ loading, openExisting, openPath, createNew, cloneRepo, closeProject }`|Folder dialogs + project lifecycle|
 |`useFileOps()`|`{ newFile, newFolder, rename, move, remove, revealOnCanvas, openInExternalEditor, revealOnDisk, viewHistory }`|File-system operations with tab/canvas bookkeeping|
 |`useCanvasActions()`|`{ createPieceAt, addExistingPiece }`|Create `untitled.md` at a canvas point, or add an existing file (drag from the tree)|
-|`useParallelVersion()`|`(commitId, filePath?) => Promise<void>`|Open as parallel folder: read-only tab of the active (or first changed) file at that version|
+|`useParallelVersion()`|`{ openFolder(commitId), openFileAtVersion(commitId, path) }`|`openFolder` exports the version to a sibling folder and reveals it; `openFileAtVersion` opens a read-only tab of a Markdown file at that commit (`gitApi.fileAt`, no checkout)|
 |`useUnversioned()`|`Set<string>`|Paths with changes not yet in a version (amber dot)|
 |`usePanelSizes(key, fallback)`|`{ initial, onLayout }`|Persisted percentage layout for a `PanelGroup`|
 
@@ -574,28 +607,29 @@ Layout: **Folder tree** (default 24 %) | **Canvas** (76 %), with the editor besi
 
 #### Folder tree (`FolderTree`)
 
-- Header `Folders & files` with a `+` menu (New folder / New file in the selected folder or root) and a **filter** field.
-- Tree is built from the flat listing (`buildTree`): hidden entries and `book.json` are omitted; folders first, then files, alphabetical; folders are implied by file paths.
-- Rows: chevron + icon + name; amber dot for unversioned files; a small grid icon on folders with canvas metadata; the selected folder and the file open in the editor are highlighted.
-- Interactions: click folder → select + load canvas (`useSelectFolder`); click file → `useOpenFile`; drag a file onto the canvas (native HTML5 drag, MIME `application/x-mosaic-path`) → add as a piece.
-- Context menu: Reveal in editor, Reveal on canvas, New file here, Rename…, Move…, Delete.
-- Footer legend: `Folder with canvas`.
+- Header `Folders & files` with a `+` menu (New folder / New file in the selected folder or the project root) and a **filter** field.
+- The first row is **Project root**: selecting it opens the root's canvas (`selectedFolder === ""`), like any folder. The list under it is built from the flat listing (`buildTree`): hidden entries are omitted (the backend already hides `.mosaicplus/`); folders first, then files, alphabetical; folders are implied by file paths.
+- Rows: chevron + icon + name; amber dot for unversioned files; a small grid icon on folders that contain Markdown documents (they can be shown as a canvas); the selected folder and the file open in the editor are highlighted.
+- Interactions: click folder → select + load canvas (`useSelectFolder`); click file → `useOpenFile`; drag a file or a non-empty folder onto the canvas (native HTML5 drag, MIME `application/x-mosaic-path`) → add as a piece.
+- Context menu: Reveal in editor, Reveal on canvas, New file here, Rename…, Move…, Delete (confirmation shows the full path; the OS trash is used). Renaming or deleting a folder also moves or removes its canvases — that is done by the backend.
+- Footer legend explains the grid icon.
 
 #### Canvas (`Canvas`)
 
-- **Ribbon:** folder breadcrumb; Select / Pan tools; **Connect** (enabled when exactly 2 pieces are selected); `…` menu (Add piece, Fit to screen, Reload canvas).
+- **Ribbon:** breadcrumb (`project` › folder › …; the current level is not clickable and every parent navigates); Select / Pan tools; **Connect** (enabled when exactly 2 pieces are selected); `…` menu (Add piece, Fit to screen, Reload canvas).
+- **The project root is a canvas too**: its pieces are the root's Markdown files and folders. A folder without a saved canvas starts from the virtual grid ([§7.3](#73-structurestore-statestructurets--persists-selectedfolder-only)).
 - **Surface:** 24 px dotted grid that follows pan/zoom; the world is a CSS-transformed layer (`translate` + `scale`).
 - **Pan/zoom:** Pan tool, middle mouse button, or `Space` + drag pans; mouse wheel pans; `Ctrl/Cmd` + wheel zooms around the cursor (0.25×–2×). Pan/zoom are saved to `view_state` (debounced).
-- **Pieces (`Piece`):** card with file name, optional amber dot, `…` menu, title (serif) and excerpt. Collapsed cards show only the header with an expand chevron. Selected cards get an accent border and four corner resize handles.
+- **Pieces (`Piece`):** card with file name, optional amber dot, `…` menu, title (serif) and excerpt. Collapsed cards show only the header with an expand chevron. Selected cards get an accent border and four corner resize handles. Folder pieces are cards for non-empty directories.
     - Drag: `@dnd-kit` (`distance: 4` activation so clicks still work); deltas are divided by zoom; dragging a selected piece moves the whole selection; connections follow live.
     - Menu: Open in editor, Open in external editor, Collapse/Expand, View history, color (Default / Sage / Sand / Sky / Rose), Remove from canvas (**does not delete the file**).
     - **Semantic zoom:** below 60 % zoom, cards show titles only.
 - **Selection rules:** click selects and opens the file (`useOpenFile`); `Ctrl/Cmd+click` toggles multi-select without opening; clicking empty space clears the selection. A card **never** becomes a text input.
 - **Create piece:** double-click empty space → creates `untitled.md` (unique name) at that point and opens it in the editor.
-- **Connections:** Bezier (or straight) arrows between the facing sides of two cards. The label chip sits at the curve midpoint; double-click to edit inline (Enter commits, Escape cancels). Right-click → edit label, straight/curved, solid/dashed, remove. `Delete`/`Backspace` removes the selected connection.
-- **Mini-map:** appears bottom-right only when the content does not fit the viewport.
-- **Bottom toolbar (`CanvasToolbar`):** `Canvas view · Write in the editor` hint; zoom `− 100 % +` and a _fit_ button.
-- **Empty states:** `Select a folder to view its canvas`; `This folder has no files yet` + `+ New file`; load failure message.
+- **Connections:** Bezier (or straight) arrows between the facing sides of two cards. The label chip sits at the curve midpoint; double-click to edit inline (Enter commits, Escape cancels). Right-click → edit label, straight/curved, solid/dashed, remove. `Delete`/`Backspace` removes the selected connection. **Overridden arrows** — those whose precedence the generated reading order could not keep (`edgeResolutions`) — are drawn in red and thicker, with a tooltip saying whether a cycle or a heavier chain caused it.
+- **Navigator (`CanvasNavigator`):** bottom right, only when the content does not fit the viewport — a clickable, draggable mini-map with zoom controls under it.
+- **Bottom toolbar (`CanvasToolbar`):** `Canvas view · Write in the editor` hint; zoom `− 100 % +` (disabled at the limits), a 100 % reset and a _fit_ button.
+- **Empty states:** `Select a folder to view its canvas`; `Nothing on this canvas yet` + `+ New file`; load failure with a **Retry** button.
 
 ### 11.2 Versions
 
@@ -634,33 +668,42 @@ Layout: **Commit tree** (34 %) | **Commit detail** (66 %), with a full-width **a
 
 ### 11.3 Book
 
-Layout: **Action bar** on top, then **Reading order** (24 %) | **Manuscript** (76 %).
+Layout: **Action bar** on top, then **Reading order** (24 %) | **Manuscript** (76 %). The manuscript is generated from the
+graph of a canvas ([§7.5](#75-bookstore-statebookts)); nothing is reordered by hand here — to change the order, change the
+arrows on the canvas.
 
 #### Action bar (`BookActionBar`)
 
-Title `Book`; buttons **Order files** (reorder mode), **Export** (Markdown / DOCX → `ExportModal`), **Preview** (toggles _reading view_). In reorder mode the bar shows hint text plus **Cancel** / **Save order**.
+Title `Book`; a **canvas selector** (`Select a canvas`, `Project root`, then every folder that contains Markdown —
+`canvasFolders(tree)`); **Export** (Markdown / DOCX → `ExportModal`); **Preview** (toggles _reading view_). Export and
+Preview are disabled while there is no source or no document.
+
+The selector's `<option>` values carry a prefix (`dir:`) because the project root is the empty folder name and
+therefore cannot be an option value on its own.
 
 #### Reading order (`ReadingOrder`)
 
-- Header `Reading order` + `+` (adds a Markdown file through `FilePicker`).
-- Each row: grip handle, zero-padded index, bold file name, title, and `section · N words`; amber dot if unversioned; the row matching the active editor tab gets a tinted background and a left accent bar.
-- Drag to reorder (dnd-kit sortable). Outside reorder mode a drop updates `readingOrder` and persists; in reorder mode it updates `draftOrder` until **Save order**.
-- Footer: `N files in manuscript` / `Drag files to shape the reading order.`
+- Header `Reading order` + `From canvas graph`.
+- **Graph warnings** above the list, one line each: a piece that branches, pieces that converge, separate connected sections, a broken cycle, a missing or skipped document, an empty canvas.
+- Each row: file icon, zero-padded index, bold file name, title, and `section · N words`; amber dot if unversioned; the row matching the active editor tab gets a tinted background and a left accent bar. Click opens the file (**Rule 1**).
+- The list is read-only. A piece can appear more than once (a junction repeated as context for a branch).
+- Footer: `N document occurrences in manuscript`. Empty state: `Generating reading order…` or `No Markdown pieces in this graph.`
 
 #### Manuscript (`Manuscript`)
 
-- Strip: `MANUSCRIPT` and a toggle for origin labels (`Reading view · Origins visible/hidden`).
+- Strip: `MANUSCRIPT` and a toggle (`Annotated view` / `Reading view · Origins visible/hidden`).
 - A centered "page" with:
     - **Title block:** title from `front-matter/title.md` (or the project name), author, and a dedication line from `front-matter/dedication.md`. These two files are consumed by the title block and not rendered as sections.
     - **Contents** (if `includeToc`): two columns, numbered, clickable (smooth-scroll to the section). Unnumbered entries (e.g. files starting with `interlude`) show `—`.
     - **Sections:** each file shows an origin chip (`03 path · N words`), a heading (`1. Title` when `numberChapters`), the rendered body, and a centered divider `end of path ↗`.
 - **Read-only.** Clicking a block calls `useOpenFile(sourcePath)`; the block matching the active tab gets a left accent bar and tint.
 - **Reading view** hides origin chips and dividers.
-- Empty state: `Select files to compose the manuscript` + `+ Add files`.
+- Empty state: `Select a canvas graph with Markdown pieces`.
 
 #### Export (`ExportModal`)
 
-Toggles for table of contents and chapter numbering, then the native "save as" dialog; on success a toast reports the number of exported documents and warnings.
+Toggles for table of contents and chapter numbering, then the native "save as" dialog; the export uses the source canvas
+and `ordering: "reading_flow"`. On success a toast reports the number of exported documents and warnings.
 
 ---
 
@@ -672,11 +715,11 @@ Every click on a file — canvas piece, folder-tree row, tab, manuscript block, 
 
 ### Rule 2 — Viewers are read-only
 
-Canvas, commit tree, diff and manuscript do not edit text. Allowed inline edits are metadata only: arrow labels, piece positions/sizes/colors.
+Canvas, commit tree, diff and manuscript do not edit text. Allowed inline edits are canvas data only: arrow labels, piece positions/sizes/colors.
 
 ### Rule 3 — Debounced autosave, manual commit
 
-Files: 300 ms. Canvas: 500 ms. `book.json`: 400 ms. `git.commit` is invoked **only** from `useCommitFlow` (Create version modal).
+Files: 300 ms. Canvas: 500 ms. `.mosaicplus/book.json`: 400 ms. `git.commit` is invoked **only** from `useCommitFlow` (Create version modal).
 
 ### Rule 4 — Loading states
 
@@ -737,7 +780,7 @@ Colors are CSS variables on `:root` (light) and `.dark`, surfaced to Tailwind as
 |`--card`, `--canvas`|`#fcfbf8`, `#f4f3ec`|`#1d211e`, `#161917`|Cards, canvas|
 |`--del-*` / `--add-*`|salmon / green tints|dark equivalents|Diff|
 
-> The colors were taken from the reference screenshots (sage-green palette). The original prompt suggested indigo; the reference wins.
+> The colors were taken from the reference screenshots (sage-green palette).
 
 ### 13.2 Typography
 
@@ -765,8 +808,8 @@ Colors are CSS variables on `:root` (light) and `.dark`, surfaced to Tailwind as
 |UI preferences (domain, theme, editor width, panel sizes, settings, last project, piece colors, connection styles)|`localStorage["mosaicplus.ui"]`|Zustand `persist` + zod validation on hydrate|
 |Selected folder|`localStorage["mosaicplus.structure"]`|Zustand `persist` (`selectedFolder` only)|
 |File content|Project files via `fileApi.write`|Autosave (300 ms)|
-|Canvas layout, connections, view state|Backend canvas metadata via `canvasApi.save`|Autosave (500 ms), single-flight|
-|Reading order & export options|`<project>/book.json` via `fileApi.write`|Debounced (400 ms), serialized|
+|Canvas layout, connections, view state|`<project>/.mosaicplus/canvases/<folder>/.canvas.json` (root: `.mosaicplus/canvases/.canvas.json`) via `canvasApi.save`|Autosave (500 ms), single-flight|
+|Book source canvas & export options|`<project>/.mosaicplus/book.json` via `fileApi.write`|Debounced (400 ms), serialized|
 |Versions|Git (backend)|Manual, via Create version|
 
 Not persisted across restarts: open tabs, editor visibility, selection, compare state, filters.
@@ -779,7 +822,7 @@ All errors are funneled through `noticesStore.report(error, context?)`:
 
 |Error|Presentation|
 |---|---|
-|`IO`, `INVALID_PATH`, `INVALID_METADATA`, `GIT`, `EXPORT`, `AUTH_REQUIRED`, `NOT_A_PROJECT`|Inline **danger banner** at the top of the domain (`ErrorBanner`), dismissible|
+|`IO`, `INVALID_PATH`, `INVALID_METADATA`, `NOT_FOUND`, `ALREADY_EXISTS`, `UNSUPPORTED`, `GIT`, `EXPORT`, `AUTH_REQUIRED`, `NOT_A_PROJECT`, `NO_PROJECT_OPEN`|Inline **danger banner** at the top of the domain (`ErrorBanner`), dismissible|
 |`CONFLICT`|Routed to `conflictsStore` (via the registered sink) → banner + `ConflictModal`; falls back to a warning toast if no path is provided|
 |Anything else (`INTERNAL`, plain `Error`s)|**Toast**|
 |Conflict events from the backend (`file:conflict`)|`conflictsStore.push` + warning toast|
@@ -795,13 +838,11 @@ These are places where the bridge does not expose what the specification assumed
 |Area|Limitation|Current behavior|
 |---|---|---|
 |Partial commits|`git_commit` takes no file list|Create-version checklist is read-only; **all** changes are committed|
-|Branch graph|`CommitInfo` has no parent ids|Linear graph; a commit's parent is the next log entry|
-|Sync status|No ahead/behind counters|`N ahead` = versions created locally since the last successful Send; `Synchronized` otherwise|
+|Branch graph|The commit tree is drawn as a single list|A commit's diff is taken against `parents[0]`; merge commits show their first parent|
+|Sync status|`behind` only changes on pull (there is no fetch-only command)|`useSync` derives `synced / ahead / behind / diverged / conflict / no-remote` from `gitStatus`|
 |Author|`ProjectInfo` has no author|Settings → latest commit author → none|
 |Piece color / arrow style|`PieceLayout` / `Connection` have no such fields|Stored locally in `uiConfigStore` (per machine, not in the project)|
-|New folder|No `mkdir` command|Creates `<folder>/untitled.md`|
-|Parallel folder|Return value semantics unspecified|`checkoutParallel`'s string is treated as a project-relative prefix|
-|Canvas-bearing folders|No explicit flag|Heuristic in `FolderTree.hasCanvasMeta` (looks for `canvas*.json` next to the folder or under `.mosaic/`) — adjust to your backend|
+|Canvas-bearing folders|There is no per-folder flag: any visible folder (and the project root) can be a canvas|The tree marks folders that contain Markdown (`canvasFolders`); the canvas file is created on the first edit|
 |Unplaced files|Backend does not auto-populate canvases|Markdown files missing from the canvas are laid out in a virtual grid until the first edit|
 |Unchanged-lines dividers|Only diff hunks are available|The `··· N unchanged lines` divider is informational (not expandable)|
 |Multi-line preview|Preview renders headings, paragraphs, quotes, `**bold**`, `*italic*`, `` `code` `` only|Lists, tables, images and links are shown as plain text|
@@ -848,7 +889,6 @@ Automated checks (all must pass):
 
 ```bash
 npm run typecheck
-npm run lint
 npm run build
 ```
 
@@ -860,12 +900,15 @@ Manual acceptance checklist (inside Tauri, ~1440×900, light and dark):
 4. The canvas never allows inline text editing; only arrow labels and layout edits are inline.
 5. Typing shows `Unsaved` → `Saving…` → `Saved`, and `Saved` appears only after `file:saved`.
 6. Creating a version updates the commit tree without a manual refresh.
-7. The reading order survives an app restart (`book.json`).
+7. The Book source canvas and export options survive an app restart (`.mosaicplus/book.json`).
 8. The layout visually matches the reference screenshots in both themes.
 9. All async operations show a loading state and toast feedback.
-10. Adding `import ... from "@/backend"` inside `src/domains/**` fails `npm run lint`.
+10. `grep -rn "@/backend\|@tauri-apps" src/domains src/shared` returns nothing (layer rule 1).
+11. The project root opens a working canvas: pieces can be moved and connected, and the layout is still there after reopening the project.
+12. The author's folders contain no JSON; canvases and book settings are only under `.mosaicplus/`, which never appears in the tree.
+13. Renaming a folder that has canvases keeps them (including nested ones); deleting it removes them.
 
-Additional scenarios worth testing: switching canvas folders right after a drag (no lost edits), external edit of an open clean file (buffer follows disk), external edit of a dirty file (conflict modal), closing the app with unsaved typing (flush on close), invalid `book.json` (warning toast, empty order), and opening a parallel version then _Return to present_.
+Additional scenarios worth testing: switching canvas folders right after a drag (no lost edits), external edit of an open clean file (buffer follows disk), external edit of a dirty file (conflict modal), closing the app with unsaved typing (flush on close), invalid `.mosaicplus/book.json` (warning toast, defaults), and opening a parallel version then _Return to present_.
 
 ---
 
@@ -874,12 +917,13 @@ Additional scenarios worth testing: switching canvas folders right after a drag 
 | Term                          | Meaning                                                                                   |
 | ----------------------------- | ----------------------------------------------------------------------------------------- |
 | **Piece**                     | A file represented as a card on a folder's canvas                                         |
-| **Canvas**                    | The per-folder arrangement of pieces, connections and view state                          |
+| **Canvas**                    | The per-folder arrangement of pieces, connections and view state; the project root has one too |
+| **App folder (`.mosaicplus/`)** | Hidden folder at the project root with everything the app writes: canvases and book settings |
 | **Version**                   | A Git commit, created manually                                                            |
 | **Unversioned**               | A file with changes not yet in any version (amber dot)                                    |
 | **Parallel version / folder** | A read-only checkout of a past version opened beside the present project                  |
 | **HEAD**                      | The latest version of the current branch                                                  |
-| **Reading order**             | The ordered list of files that make up the manuscript (`book.json`)                       |
+| **Reading order**             | The list of documents generated from a canvas graph that makes up the manuscript          |
 | **Manuscript**                | The rendered concatenation of the reading order                                           |
 | **Origin label / chip**       | Small marker in the manuscript showing which file a block comes from                      |
 | **Ghost node**                | The dashed "Unversioned changes" node at the top of the commit tree                       |

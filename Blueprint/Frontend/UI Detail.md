@@ -110,7 +110,8 @@ Divided horizontally into two internal zones: **Folder Navigation** (left) and *
 A vertical column of medium width, resizable. It presents the complete tree of folders and files in the project.
 
 - **Column header**: local search field (filters the tree in real time) and a "+" button that opens a menu with the options "New folder" and "New file".
-- **Tree**: each folder is an expandable node, listing its internal files. Folders that constitute a canvas (that is, that have associated canvas metadata) are identified by a distinct visual indicator next to the name. Subfolders are navigable but do not appear as pieces on the canvas.
+- **Project root**: the first row of the tree is the project itself. Selecting it shows the root's canvas, which works exactly like the canvas of any other folder.
+- **Tree**: each folder is an expandable node, listing its internal files. Folders that contain Markdown documents (and can therefore be shown as a canvas) are identified by a distinct visual indicator next to the name. The app's own data (the hidden `.mosaicplus/` folder) never appears in the tree.
 - **Files**: listed under the corresponding folder, with the name and, when applicable, the versioning indicator (amber dot). Files currently open in the editor may receive an additional subtle indicator (for example, a vertical line to the left of the name or a slight background color change).
 - **Interactions**:
   - Click a folder: selects the folder and displays its canvas in the adjacent zone.
@@ -120,10 +121,10 @@ A vertical column of medium width, resizable. It presents the complete tree of f
 
 #### 5.1.2 Canvas
 
-Main zone of the Structure domain, occupying the remaining space. It displays exclusively the files of the folder selected in Folder Navigation, represented as visual pieces freely arranged on a surface.
+Main zone of the Structure domain, occupying the remaining space. It displays exclusively the contents of the folder selected in Folder Navigation (or of the project root), represented as visual pieces freely arranged on a surface: each Markdown file is a piece, and each sub-folder that contains documents is a piece too (a folder card), which can be connected like any other. Every folder, the root included, keeps its own layout and connections.
 
 - **Pieces**: each piece is a rectangular card containing the file name, a preview of the first lines of content, and, when applicable, the versioning indicator (amber dot in the top-right corner of the card). The piece can be positioned, resized, collapsed (showing only the title), and manually colored by the author.
-- **Connections**: arrows connect pieces, with free labels editable inline (clicking the label opens a small text field). Arrow style (straight, curved, dashed) is configurable, with no imposed semantics.
+- **Connections**: arrows connect pieces, with free labels editable inline (clicking the label opens a small text field). Arrow style (straight, curved, dashed) is configurable. An arrow means "comes before" when the manuscript is generated; an arrow whose order could not be honored (a cycle, or a heavier chain taking precedence) is drawn in red with an explanatory tooltip.
 - **Interactions**:
   - Click a piece: selects the piece (visual highlight) and opens the corresponding tab and the editor on the right.
   - Ctrl/Cmd+click: multiple selection of pieces, without opening the editor.
@@ -131,9 +132,9 @@ Main zone of the Structure domain, occupying the remaining space. It displays ex
   - Drag pieces: repositions.
   - Drag handles: resizes.
   - Context menu on piece: open in editor, open in external editor, collapse, color, remove from canvas (without deleting the file), view history (navigates to the Versions domain filtered by the file).
-- **Mini-map**: present on extensive canvases, in the bottom-right corner, indicating the viewport position.
+- **Navigator**: on extensive canvases, in the bottom-right corner, a mini-map that indicates the viewport position (click or drag to move) with the zoom controls beneath it.
 - **Semantic zoom**: when zoomed out, pieces display only the title; when zoomed in, they display the content preview.
-- **No inline editing**: the canvas is a viewer. There is no file text editing within pieces. Editing occurs exclusively in the global editor (Layer 4). Exception: arrow labels, which are canvas metadata and editable inline.
+- **No inline editing**: the canvas is a viewer. There is no file text editing within pieces. Editing occurs exclusively in the global editor (Layer 4). Exception: arrow labels, which are canvas data and editable inline.
 
 ### 5.2 Versions Domain
 
@@ -173,19 +174,21 @@ Zone to the right of the tree, displaying information about the selected commit.
 
 ### 5.3 Book Domain
 
-Divided horizontally into two zones: **File List** (left, medium width) and **Manuscript** (right, occupying the rest). A top action bar runs across the entire domain width.
+Divided horizontally into two zones: **Reading Order** (left, medium width) and **Manuscript** (right, occupying the rest). A top action bar runs across the entire domain width.
+
+The manuscript is **generated from a canvas graph**: the author chooses a source canvas (any folder, or the project root) and the order follows the pieces and arrows drawn there. The author shapes the book on the canvas, not in a list.
 
 #### 5.3.1 Action bar
 
-Horizontal strip at the top of the domain, with "Order files" (opens reordering panel), "Export" (menu with Markdown and DOCX options), and "Preview" (toggles to reading mode without origin indicators) buttons.
+Horizontal strip at the top of the domain, with a selector for the source canvas (including "Project root"), "Export" (menu with Markdown and DOCX options), and "Preview" (toggles to reading mode without origin indicators) buttons.
 
-#### 5.3.2 File List
+#### 5.3.2 Reading Order
 
-Vertical column that defines the concatenation order of the manuscript.
+Vertical column that shows the resulting order of the manuscript.
 
-- **Sortable items**: each file included in the manuscript is a vertically draggable item. Visual order corresponds to concatenation order.
-- **"+" button**: adds project files to the list.
-- **Interactions**: drag to reorder; context menu to remove from list (without deleting the file) or open in editor.
+- **Read-only items**: each document occurrence in the manuscript, in order, with its position, name, title and word count. A document can appear more than once when a branch of the graph repeats its junction.
+- **Graph notes**: short lines above the list when the graph branches, converges, is split into separate sections or contains a cycle, so the author understands why the order is what it is.
+- **Interactions**: click an item to open the file in the editor.
 
 #### 5.3.3 Manuscript
 

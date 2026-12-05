@@ -29,18 +29,21 @@ Each `.md` file is a piece of the puzzle. The author writes whatever content the
 ### The canvas is the assembly
 On the folder's canvas, the author drags files around like pieces, positions them, resizes them, collapses them, and **connects** one to another with arrows the author labels ("sister", "protagonist", "causes", "next chapter"). The canvas shows the story as a visual map, not as a list.
 
-### The invisible metadata
-Each canvas folder has a single metadata file with the **same name as the folder** (`characters/` becomes `characters.json`). It stores everything the app needs to draw the canvas: positions, sizes, connections, and view state. This file is fully managed by the app, does not appear in the interface, and is only seen if the author opens the folder manually or the repository. It is human-readable and versioned along with everything else, so nothing is hidden in an opaque database.
+### The project root is a canvas too
+The project itself is the top-level canvas: its files and folders are pieces that can be arranged and connected like any other. Every folder, from the root down, keeps its own layout.
+
+### The invisible data
+Everything the app needs to draw the canvases (positions, sizes, connections, view state) and its few settings live in a single hidden folder at the project root, **`.mosaicplus/`**. Inside it, the canvases mirror the project's folders: `characters/` has its canvas at `.mosaicplus/canvases/characters/.canvas.json`, and the project root at `.mosaicplus/canvases/.canvas.json`. The author's own folders contain nothing but the author's files. The app manages this folder fully, never shows it in the interface, and it is only seen if the author opens the project folder manually or the repository. It is human-readable and versioned along with everything else, so nothing is hidden in an opaque database. Renaming or deleting a folder in the app moves or removes its canvases with it.
 
 ### The app does not hijack the structure
-MosaicPlus does not create `chapters/` or `characters/` folders on its own, does not infer that a file is a chapter, and does not rename anything the author created. It only creates the canvas metadata when the author creates a canvas. Everything else belongs to the author. If MosaicPlus disappeared tomorrow, the files would remain readable, organized, and usable in any editor.
+MosaicPlus does not create `chapters/` or `characters/` folders on its own, does not infer that a file is a chapter, and does not rename anything the author created. It only writes canvas data (inside `.mosaicplus/`) when the author creates or edits a canvas. Everything else belongs to the author. If MosaicPlus disappeared tomorrow, the files would remain readable, organized, and usable in any editor.
 
 ---
 
 ## 4. How It Works in Practice
 
 1. The author opens a folder as a project, or creates an empty folder and starts.
-2. The author creates a canvas in a folder, and the app generates that canvas's metadata.
+2. The author picks a folder, or the project root, and works on its canvas; the app saves that canvas inside `.mosaicplus/`.
 3. The author adds pieces: choosing files that already exist in the folder or creating new files with any name.
 4. The author positions the pieces and connects them with free labels.
 5. The author clicks a piece to write in the built-in text editor, or opens it in any external editor.
@@ -93,13 +96,15 @@ MosaicPlus does not maintain its own synchronization API. Synchronization is Git
 
 Character sheets are just `.md` files in a canvas folder (for example, `characters/john.md`). The author writes whatever they want in them: appearance, motivation, arc, relationships. On the canvas, the author connects characters to one another with free labels ("sister", "rival", "mentor").
 
-Because each file has versioned history, the author can study how a character evolved: open the version of `john.md` from three months ago, compare it with the current one, and see what changed in motivation, arc, and relationships. The same applies to the character canvas: the old version of `characters.json` shows how the connections between characters looked before.
+Because each file has versioned history, the author can study how a character evolved: open the version of `john.md` from three months ago, compare it with the current one, and see what changed in motivation, arc, and relationships. The same applies to the character canvas: the old version of the characters canvas (`.mosaicplus/canvases/characters/.canvas.json`) shows how the connections between characters looked before.
 
 ---
 
 ## 9. Generating the Final Book
 
-The author can export the contents of a folder as a final book: concatenate the files in the order the author defined, generate a table of contents, number chapters, and export to Markdown or DOCX. Export is an optional tool. The author may never use it and keep working only in the files, but it is there for those who want to close the loop.
+The book is generated from a canvas. The author chooses a source canvas (a folder, or the whole project root), and the arrows drawn there say what comes before what. The app resolves a linear **reading order** from the graph: the longest chain leads, branches that merge back are placed after the merge, cycles are broken, and the app tells the author about every branch, merge, cycle or disconnected section it found, so nothing is decided silently. Sub-folders count as one block whose weight is the number of documents they hold.
+
+From that order the author can read the manuscript inside the app, generate a table of contents, number chapters, and export to Markdown or DOCX. Export is an optional tool. The author may never use it and keep working only in the files, but it is there for those who want to close the loop.
 
 ---
 
@@ -120,7 +125,7 @@ What surprises people about MosaicPlus is not an isolated feature, but the reali
 
 This realization comes in three discoveries:
 
-1. **"My project is a folder I understand."** The author opens it in Finder or Explorer and sees `characters/john.md`, `characters/characters.json`, and understands it. It is not an opaque database. If the app disappears, the book remains readable.
+1. **"My project is a folder I understand."** The author opens it in Finder or Explorer and sees `characters/john.md` and a hidden `.mosaicplus/` folder with plain JSON files, and understands it. It is not an opaque database. If the app disappears, the book remains readable.
 
 2. **"I can go back in time without losing the present."** The author opens the timeline, chooses a version from six months ago, sees the diff, opens it as a parallel folder, and compares side by side. The story is controllable in a way no text editor offers.
 
