@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { FolderInput, RotateCcw } from "lucide-react";
 import { useProjectStore, useVersionsStore, type CanvasDiff } from "@/state";
 import { useOpenFile, useParallelVersion } from "@/hooks";
@@ -23,13 +23,19 @@ export function CommitDetail() {
   const diff = useVersionsStore((s) => s.diff);
   const loading = useVersionsStore((s) => s.loadingDiff);
   const isRoot = useVersionsStore((s) => s.isRoot);
-  const mode = useVersionsStore((s) => s.diffMode);
   const branch = useProjectStore((s) => s.info?.branch ?? "main");
   const openFile = useOpenFile();
   const parallel = useParallelVersion();
   const restore = useConfirmedRestore();
   const [tab, setTab] = useState<Tab>("text");
   const [only, setOnly] = useState<string | null>(null);
+
+  // Commit history always displays the parent-to-commit snapshot.
+  useEffect(() => {
+    if (useVersionsStore.getState().diffMode !== "commit") {
+      void useVersionsStore.getState().setDiffMode("commit");
+    }
+  }, []);
 
   const files = useMemo(() => diff?.files ?? [], [diff]);
   // Metadata under .mosaicplus remains part of Git commits, but is not shown as document content.
@@ -124,22 +130,6 @@ export function CommitDetail() {
           ))}
         </div>
 
-        {!compareId && (
-          <div className="inline-flex shrink-0 items-center rounded-input border border-border p-0.5 text-[11px]" role="group" aria-label="Diff base">
-            {(["commit", "current"] as const).map((item) => (
-              <button
-                key={item}
-                onClick={() => void useVersionsStore.getState().setDiffMode(item)}
-                className={cn(
-                  "whitespace-nowrap rounded px-2.5 py-1",
-                  mode === item ? "bg-soft font-medium text-accent" : "text-muted hover:text-fg",
-                )}
-              >
-                {item === "commit" ? "Parent → Commit" : "Commit → Working tree"}
-              </button>
-            ))}
-          </div>
-        )}
       </div>
 
       <div className="scroll-y min-h-0 flex-1 px-7 py-4">
