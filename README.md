@@ -1,5 +1,7 @@
 # MosaicPlus
 
+**Languages:** [English](README.md) · [Português](README_PT.md) · [Español](README_ES.md) · [简体中文](README_ZH.md) · [日本語](README_JA.md) · [Русский](README_RU.md)
+
 > [!WARNING]
 > **MosaicPlus is under heavy development and is currently unstable.** It is not ready for production use, and data loss or incompatible project changes may occur. Use it only with test projects and backed-up copies of your work.
 
@@ -11,7 +13,7 @@ The application uses a visual canvas to organize individual Markdown documents i
 
 Projects are not restricted to a predefined hierarchy or document type. Chapters, scenes, character sheets, research notes, screenplays, and worldbuilding documents are all independent Markdown files that can be organized and assembled according to the project's needs.
 
-Each project is stored locally as a folder containing Markdown files and JSON metadata for canvas layout and project state. Git integration provides version history and allows changes to be tracked over time. The core writing and document assembly workflow works entirely offline, without requiring a cloud account or external service.
+Each project is stored locally as a folder containing Markdown files and metadata for canvas layout and project state. Git integration provides version history and allows changes to be tracked over time. The core writing and document assembly workflow works entirely offline, without requiring a cloud account or external service.
 
 ## What it does
 
@@ -26,7 +28,7 @@ Each project is stored locally as a folder containing Markdown files and JSON me
 
 ### Structure
 
-Browse the project file tree and place the files of a folder on a canvas. Pieces can be moved, resized, collapsed, colored and connected. Positions and connections are saved in a single `<folder>.json` file next to the folder's Markdown pieces.
+Browse the project file tree and place the files of a folder on a canvas. Pieces can be moved, resized, collapsed, colored and connected. Canvas metadata is stored in `.mosaicplus/canvases/`, mirrored alongside the project's folder structure.
 
 ### Versions
 
@@ -34,7 +36,7 @@ Create versions manually with a commit message, look through the commit graph an
 
 ### Book
 
-Build the manuscript from your project files, reorder the reading sequence, preview the rendered document and export it as Markdown or DOCX.
+Build the manuscript from your project files, reorder the reading sequence, preview the rendered document and export it as Markdown or DOCX. Reading-order settings are stored in `.mosaicplus/book.json`.
 
 ## Project format
 
@@ -42,22 +44,30 @@ Projects are plain directories. For example:
 
 ```text
 my-novel/
+├── .mosaicplus/
+│   ├── book.json
+│   └── canvases/
+│       ├── .canvas.json
+│       ├── characters/
+│       │   └── .canvas.json
+│       └── chapters/
+│           └── .canvas.json
 ├── characters/
-│   ├── anna.md
-│   └── characters.json
+│   └── anna.md
 ├── chapters/
 │   ├── chapter-1.md
-│   ├── chapter-2.md
-│   └── chapters.json
+│   └── chapter-2.md
 └── .git/
 ```
 
-- Markdown files hold your writing.
-- The JSON file in each folder holds the canvas data: piece positions, sizes, colors, connections and view state.
+- Markdown files hold the author's writing.
+- `.mosaicplus/canvases/` contains the JSON canvas data: piece positions, sizes, colors, connections and view state.
+- `.mosaicplus/book.json` contains the reading-order settings.
 - Git stores the full history in its standard format.
-- You can open the files in any other editor or Git client, even without MosaicPlus.
+- `.mosaicplus/` is project metadata and is intended to be committed with the text.
+- You can open the Markdown and JSON files in any other editor or Git client.
 
-Saving and versioning are separate. Autosave writes your work to disk, and a commit is only created when you choose **Create version**.
+Saving and versioning are separate. Autosave writes work to disk, while a commit is only created when you choose **Create version**. If an external edit changes a file since it was loaded, MosaicPlus reports a conflict instead of silently overwriting the disk copy.
 
 ## Installation and development
 
@@ -132,7 +142,7 @@ Domain components never call Tauri directly. They go through hooks or stores, an
 
 ### Backend
 
-The Rust backend keeps project state in memory. The store is the source of truth for frontend reads, and a write worker saves changes to disk asynchronously. Git operations run on the flushed working tree and only happen when the author asks for them.
+The Rust backend keeps project state in memory. The store is the source of truth for frontend reads, and a write worker saves changes to disk asynchronously using atomic writes and ordered persistence. Git operations run on the flushed working tree and only happen when the author asks for them.
 
 ```text
 error       Shared error contract
@@ -148,6 +158,8 @@ ipc         Tauri command and event adapter
 ```
 
 The IPC commands cover the project lifecycle, file and folder operations, canvas metadata, Git history and sync, and export.
+
+Canvas metadata uses the `.mosaicplus/canvases/` layout: hidden folders have no canvas, and project roots use `.mosaicplus/canvases/.canvas.json`. The former sibling `<folder>/<folder>.json` format is not supported.
 
 ## Testing
 
