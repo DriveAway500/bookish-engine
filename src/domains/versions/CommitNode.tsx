@@ -1,4 +1,4 @@
-import { Copy, FolderInput, ListTree, RotateCcw } from "lucide-react";
+import { Copy, FolderInput, GitCompare, RotateCcw } from "lucide-react";
 import { toast } from "sonner";
 import type { CommitInfo } from "@/state";
 import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrigger } from "@/shared/ui/menu";
@@ -16,12 +16,18 @@ interface Props {
   summary: string;
   isLast: boolean;
   onClick: (e: React.MouseEvent) => void;
-  onParallel: () => void;
+  onCompare: () => void;
+  onWorktree: () => void;
   onRestore: () => void;
 }
 
-/** One row of the version history; merge commits are marked even while the v1 graph stays linear. */
-export function CommitNode({ commit, isHead, selected, compared, touchesActive, summary, isLast, onClick, onParallel, onRestore }: Props) {
+const copy = (text: string, label: string) => {
+  void navigator.clipboard.writeText(text);
+  toast.success(`${label} copied`);
+};
+
+/** One row of the commit history. Merge commits are marked even while the graph stays linear. */
+export function CommitNode({ commit, isHead, selected, compared, touchesActive, summary, isLast, onClick, onCompare, onWorktree, onRestore }: Props) {
   return (
     <ContextMenu>
       <ContextTrigger asChild>
@@ -34,10 +40,10 @@ export function CommitNode({ commit, isHead, selected, compared, touchesActive, 
           >
             <span className="relative mt-[22px] flex h-4 w-4 shrink-0 items-center justify-center">
               {isHead ? <span className="h-4 w-4 rounded-full border-2 border-accent bg-bg"><span className="m-[2px] block h-2 w-2 rounded-full bg-accent" /></span> : <span className={cn("h-2 w-2 rounded-full", selected ? "bg-accent" : "bg-faint")} />}
-              {touchesActive && <span className="absolute -left-[9px] h-1.5 w-1.5 rounded-full bg-accent" title="Touches the open file" />}
+              {touchesActive && <span className="absolute -left-[9px] h-1.5 w-1.5 rounded-full bg-accent" title="Modifies the open file" />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[11px] text-muted">{relativeTime(commit.timestamp)}</span>
+              <span className="block text-[11px] text-muted">{relativeTime(commit.timestamp)} · <span className="font-mono">{commit.short_id}</span></span>
               <span className={cn("mt-0.5 flex items-center gap-2 text-[13px]", selected ? "font-semibold" : "font-medium")}>
                 <span className="truncate">{commit.message.split("\n")[0]}</span>
                 {isHead && <span className="shrink-0 rounded-full border border-accent/40 px-1.5 text-[10px] font-medium text-accent">HEAD</span>}
@@ -49,11 +55,12 @@ export function CommitNode({ commit, isHead, selected, compared, touchesActive, 
         </div>
       </ContextTrigger>
       <ContextContent>
-        <ContextItem onSelect={onParallel}><FolderInput size={14} /> Open as parallel folder</ContextItem>
-        <ContextItem onSelect={onRestore}><RotateCcw size={14} /> Restore this version</ContextItem>
+        <ContextItem onSelect={onCompare}><GitCompare size={14} /> {compared ? "Clear comparison" : "Compare with selected"}</ContextItem>
+        <ContextItem onSelect={onWorktree}><FolderInput size={14} /> Open in worktree</ContextItem>
+        <ContextItem onSelect={onRestore}><RotateCcw size={14} /> Restore</ContextItem>
         <ContextSeparator />
-        <ContextItem onSelect={() => { void navigator.clipboard.writeText(commit.message); toast.success("Message copied"); }}><Copy size={14} /> Copy message</ContextItem>
-        <ContextItem onSelect={onClick as unknown as () => void}><ListTree size={14} /> View changed files</ContextItem>
+        <ContextItem onSelect={() => copy(commit.id, "SHA")}><Copy size={14} /> Copy SHA</ContextItem>
+        <ContextItem onSelect={() => copy(commit.message, "Message")}><Copy size={14} /> Copy message</ContextItem>
       </ContextContent>
     </ContextMenu>
   );
