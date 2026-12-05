@@ -7,10 +7,10 @@ use tempfile::TempDir;
 use tokio::sync::{broadcast, mpsc};
 
 use super::*;
-use crate::modules::canvas::{CanvasMeta, PieceLayout};
+use crate::modules::canvas::{CanvasMeta, Connection, PieceLayout};
 use crate::modules::error::{ConflictKind, MosaicError};
 use crate::modules::fs::{hash_bytes, Encoding, FsEvent};
-use crate::modules::paths::{EntryKind, ProjectPath};
+use crate::modules::paths::{layout, EntryKind, ProjectPath};
 use crate::modules::persist::{PersistCommand, PersistError, PersistErrorKind};
 
 struct Fx {
@@ -260,18 +260,24 @@ fn canvas_fixture(f: &Fx) {
     m.pieces.insert(p("chars/john.md"), lay);
     m.pieces.insert(p("chars/anna.md"), lay);
     let json = String::from_utf8(m.to_json().expect("json")).expect("utf8");
-    f.seed("chars/chars.json", &json);
+    f.seed(&canvas_path("chars"), &json);
+}
+
+/// Where the canvas of `folder` lives (empty = project root).
+fn canvas_path(folder: &str) -> String {
+    let folder = if folder.is_empty() { ProjectPath::root() } else { p(folder) };
+    layout::canvas_file(&folder).expect("canvas file").to_string()
 }
 
 #[test]
-fn folder_rename_moves_entries_canvas_and_metadata_file() {
+fn folder_rename_moves_entries_and_canvas_data() {
     let mut f = fx();
     canvas_fixture(&f);
     assert!(f.st.get_canvas(&p("chars")).is_some());
     f.st.rename(&p("chars"), &p("people")).expect("rename");
     assert!(f.st.read_file(&p("people/john.md")).is_some());
-    assert!(f.st.read_file(&p("people/people.json")).is_some());
-    assert!(f.st.read_file(&p("people/chars.json")).is_none());
+    assert!(f.st.read_file(&p(&canvas_path("people"))).is_some());
+    assert!(f.st.read_file(&p(&canvas_path("chars"))).is_none());
     assert!(f.st.read_file(&p("chars/john.md")).is_none());
     assert!(f.st.get_canvas(&p("chars")).is_none());
     let meta = f.st.get_canvas(&p("people")).expect("canvas re-keyed");
@@ -283,7 +289,7 @@ fn folder_rename_moves_entries_canvas_and_metadata_file() {
         matches!(&cmds[0], PersistCommand::Rename { from, to } if *from == p("chars") && *to == p("people"))
     );
     assert!(matches!(&cmds[1], PersistCommand::Rename { from, to }
-        if *from == p("people/chars.json") && *to == p("people/people.json")));
+        if *from == p(".mosaicplus/canvases/chars") && *to == p(".mosaicplus/canvases/people")));
     // the canvas still loads after the rename
     f.st.load_canvas(&p("people")).expect("load");
 }
@@ -339,7 +345,10 @@ fn delete_recurses_and_fixes_counters() {
     assert!(f.st.read_file(&p("chars/anna.md")).is_none());
     assert!(f.st.get_canvas(&p("chars")).is_none());
     assert!(f.st.tree().is_empty());
-    assert!(matches!(&f.commands()[..], [PersistCommand::Delete { path }] if *path == p("chars")));
+    // the folder and the canvas data mirrored for it both go away
+    assert!(matches!(&f.commands()[..],
+        [PersistCommand::Delete { path: a }, PersistCommand::Delete { path: b }]
+            if *a == p("chars") && *b == p(".mosaicplus/canvases/chars")));
     let evs = f.events();
     assert!(evs.contains(&DomainEvent::DirtyChanged { count: 0 }));
     assert!(evs.contains(&DomainEvent::TreeChanged));
@@ -714,7 +723,7 @@ fn save_canvas_rules() {
     f.events();
     f.st.save_canvas(&p("c"), m.clone()).expect("save");
     let cmds = f.commands();
-    assert!(matches!(&cmds[..], [PersistCommand::Write { path, .. }] if *path == p("c/c.json")));
+    assert!(matches!(&cmds[..], [PersistCommand::Write { path, .. }] if *path == p(&canvas_path("c"))));
     assert!(
         f.events().contains(&DomainEvent::TreeChanged),
         "metadata file is new"
@@ -738,7 +747,7 @@ fn save_canvas_rules() {
 #[test]
 fn invalid_canvas_populates_but_load_reports() {
     let f = fx();
-    f.st.populate(vec![entry("c/c.json", "{not json")])
+    f.st.populate(vec![entry(&canvas_path("c"), "{not json")])
         .expect("populate tolerates");
     assert!(matches!(
         f.st.load_canvas(&p("c")),
@@ -755,7 +764,7 @@ fn create_canvas_makes_folder_and_metadata() {
     assert!(matches!(cmds[0], PersistCommand::CreateDir { .. }));
     assert!(cmds
         .iter()
-        .any(|c| matches!(c, PersistCommand::Write { path, .. } if *path == p("book/book.json"))));
+        .any(|c| matches!(c, PersistCommand::Write { path, .. } if *path == p(&canvas_path("book")))));
     assert!(matches!(
         f.st.create_canvas(&p("book")),
         Err(MosaicError::AlreadyExists { .. })
@@ -827,48 +836,157 @@ fn event_wire_format_matches_the_ts_contract() {
 }
 
 #[test]
-fn project_files_like_book_json_are_loadable_and_editable() {
-    assert!(is_loadable_path(&p("book.json")));
-    assert!(!is_loadable_path(&p("sub/book.json")), "only the root one");
-    assert!(!is_loadable_path(&p("other.json")));
-    assert!(
-        is_loadable_path(&p("chars/chars.json")),
-        "canvas metadata still loads"
-    );
+fn app_files_are_loadable_and_other_json_is_not() {
+    assert!(is_loadable_path(&layout::book_file()));
+    assert!(is_loadable_path(&p(&canvas_path("chars"))));
+    assert!(is_loadable_path(&p(&canvas_path(""))));
+    assert!(is_loadable_path(&p("notes/a.md")));
+    for other in [
+        "book.json",
+        "other.json",
+        "chars/chars.json",
+        ".mosaicplus/other.json",
+        ".mosaicplus/notes.md",
+    ] {
+        assert!(!is_loadable_path(&p(other)), "{other}");
+    }
+}
 
+#[test]
+fn book_json_is_loaded_edited_and_saved_in_the_app_folder() {
     let mut f = fx();
-    f.seed("book.json", r#"{"version":1}"#);
-    assert_eq!(
-        f.st.read_file(&p("book.json")).as_deref(),
-        Some(r#"{"version":1}"#)
-    );
-    f.st.write_file(&p("book.json"), r#"{"version":1,"readingOrder":[]}"#.into())
+    let book = ".mosaicplus/book.json";
+    f.seed(book, r#"{"version":1}"#);
+    assert_eq!(f.st.read_file(&p(book)).as_deref(), Some(r#"{"version":1}"#));
+    f.st.write_file(&p(book), r#"{"version":1,"readingOrder":[]}"#.into())
         .expect("write");
-    assert!(
-        matches!(&f.commands()[..], [PersistCommand::Write { path, .. }] if *path == p("book.json"))
-    );
+    assert!(matches!(&f.commands()[..], [PersistCommand::Write { path, .. }] if *path == p(book)));
 
-    // created from scratch: file_create then write (what the frontend does)
-    f.st.create_file(&p("other-book.md")).expect("create");
     // appearing on disk behind our back is picked up by reconcile
     fs::write(f.dir.path().join("late-book.md"), "x").expect("w");
-    external_edit(&f, "book.json", "{}");
-    let evs_before = f.events().len();
-    let _ = evs_before;
+    external_edit(&f, book, "{}");
     let report = f.st.reconcile().expect("reconcile");
     assert!(report.drift_resolved >= 1);
 }
 
 #[test]
+fn the_app_folder_is_hidden_from_the_author_tree() {
+    let f = fx();
+    f.seed("a.md", "a");
+    f.seed(".mosaicplus/book.json", "{}");
+    f.seed(&canvas_path("chars"), "{}");
+    let all: Vec<String> = f.st.tree().iter().map(|d| d.path.to_string()).collect();
+    assert_eq!(all, ["a.md"]);
+    assert!(f.st.list_dir(&ProjectPath::root()).iter().all(|d| d.path.to_string() == "a.md"));
+    // ...but its files are still readable by path
+    assert!(f.st.read_file(&layout::book_file()).is_some());
+}
+
+#[test]
+fn authors_cannot_touch_the_app_folder() {
+    let f = fx();
+    f.seed(".mosaicplus/book.json", "{}");
+    f.seed("a.md", "a");
+    for bad in [".mosaicplus", ".mosaicplus/book.json", ".mosaicplus/canvases"] {
+        assert!(f.st.delete(&p(bad)).is_err(), "delete {bad}");
+        assert!(f.st.create_dir(&p(&format!("{bad}/x"))).is_err(), "mkdir {bad}");
+        assert!(f.st.rename(&p(bad), &p("moved")).is_err(), "rename from {bad}");
+        assert!(f.st.rename(&p("a.md"), &p(&format!("{bad}/a.md"))).is_err(), "rename into {bad}");
+    }
+    assert!(f.st.read_file(&layout::book_file()).is_some());
+}
+
+#[test]
+fn the_project_root_has_a_canvas_like_any_folder() {
+    let mut f = fx();
+    f.seed("a.md", "a");
+    f.seed("notes/b.md", "b");
+    let root = ProjectPath::root();
+    assert!(matches!(f.st.load_canvas(&root), Err(MosaicError::NotFound { .. })));
+
+    let lay = PieceLayout { x: 1.0, y: 2.0, w: 10.0, h: 10.0, collapsed: false };
+    let mut meta = CanvasMeta::new(root.clone());
+    meta.pieces.insert(p("a.md"), lay);
+    meta.pieces.insert(p("notes"), lay);
+    meta.connections.push(Connection { id: 1, from: p("a.md"), to: p("notes"), label: "x".into() });
+    f.st.save_canvas(&root, meta).expect("save root canvas");
+    assert!(matches!(&f.commands()[..],
+        [PersistCommand::Write { path, .. }] if *path == p(".mosaicplus/canvases/.canvas.json")));
+
+    let back = f.st.load_canvas(&root).expect("load");
+    assert_eq!(back.pieces.len(), 2);
+    assert_eq!(back.connections.len(), 1);
+    let json = f.st.read_file(&p(&canvas_path(""))).expect("json");
+    assert!(json.contains("\"a.md\"") && !json.contains(".mosaicplus"), "paths are root-relative");
+
+    // pieces that do not exist are still rejected
+    let mut bad = CanvasMeta::new(root.clone());
+    bad.pieces.insert(p("ghost.md"), lay);
+    assert!(matches!(f.st.save_canvas(&root, bad), Err(MosaicError::InvalidMetadata { .. })));
+}
+
+#[test]
+fn create_canvas_works_for_the_root_and_hidden_folders_have_none() {
+    let f = fx();
+    let meta = f.st.create_canvas(&ProjectPath::root()).expect("root canvas");
+    assert!(meta.folder.is_root());
+    assert!(matches!(
+        f.st.create_canvas(&ProjectPath::root()),
+        Err(MosaicError::AlreadyExists { .. })
+    ));
+    f.seed(".hidden/x.md", "x");
+    assert!(f.st.create_canvas(&p(".hidden")).is_err());
+}
+
+#[test]
+fn deleting_a_folder_deletes_its_canvases_but_not_its_parents() {
+    let mut f = fx();
+    f.seed("a/x.md", "x");
+    f.seed("a/b/y.md", "y");
+    for folder in ["a", "a/b"] {
+        f.st.create_canvas(&p(folder)).ok();
+    }
+    f.st.create_canvas(&ProjectPath::root()).ok();
+    f.commands();
+    f.st.delete(&p("a")).expect("delete");
+    assert!(f.st.get_canvas(&p("a")).is_none());
+    assert!(f.st.get_canvas(&p("a/b")).is_none());
+    assert!(f.st.read_file(&p(&canvas_path("a/b"))).is_none());
+    assert!(f.st.read_file(&p(&canvas_path(""))).is_some(), "the root canvas stays");
+    let cmds = f.commands();
+    assert!(matches!(&cmds[0], PersistCommand::Delete { path } if *path == p("a")));
+    assert!(matches!(&cmds[1], PersistCommand::Delete { path } if *path == p(".mosaicplus/canvases/a")));
+}
+
+#[test]
+fn renaming_a_folder_keeps_nested_canvases_and_replaces_stale_ones() {
+    let mut f = fx();
+    f.seed("a/b/y.md", "y");
+    f.st.create_canvas(&p("a")).expect("a");
+    f.st.create_canvas(&p("a/b")).expect("a/b");
+    // leftover data for a folder that no longer exists
+    f.seed(&canvas_path("z"), r#"{"schemaVersion":1,"pieces":{},"connections":[],"viewState":{"panX":0,"panY":0,"zoom":1}}"#);
+    f.commands();
+    f.st.rename(&p("a"), &p("z")).expect("rename");
+    assert!(f.st.read_file(&p(&canvas_path("z/b"))).is_some());
+    assert!(f.st.read_file(&p(&canvas_path("a/b"))).is_none());
+    assert!(f.st.get_canvas(&p("z/b")).is_some());
+    let cmds = f.commands();
+    assert!(matches!(&cmds[0], PersistCommand::Delete { path } if *path == p(".mosaicplus/canvases/z")));
+    assert!(matches!(&cmds[1], PersistCommand::Rename { from, to } if *from == p("a") && *to == p("z")));
+    assert!(matches!(&cmds[2], PersistCommand::Rename { from, to }
+        if *from == p(".mosaicplus/canvases/a") && *to == p(".mosaicplus/canvases/z")));
+}
+
+#[test]
 fn book_json_missing_is_not_found_then_creatable() {
     let f = fx();
+    let book = layout::book_file();
     assert!(matches!(
-        f.st.write_file(&p("book.json"), "{}".into()),
+        f.st.write_file(&book, "{}".into()),
         Err(MosaicError::NotFound { .. })
     ));
-    f.st.create_file(&p("book.json"))
-        .expect("create at the root");
-    f.st.write_file(&p("book.json"), "{}".into())
-        .expect("then write");
-    assert_eq!(f.st.read_file(&p("book.json")).as_deref(), Some("{}"));
+    f.st.create_file(&book).expect("create in the app folder");
+    f.st.write_file(&book, "{}".into()).expect("then write");
+    assert_eq!(f.st.read_file(&book).as_deref(), Some("{}"));
 }

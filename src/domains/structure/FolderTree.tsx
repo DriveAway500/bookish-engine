@@ -7,14 +7,14 @@ import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrig
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import { Input, StatusDot } from "@/shared/ui/misc";
-import { basename, dirname, isCanvasMetadataPath, isHidden, isMarkdown } from "@/lib/paths";
+import { basename, dirname, isHidden, isMarkdown } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 import { CANVAS_DRAG_MIME } from "./Canvas";
 
 interface Node { name: string; path: string; dir: boolean; children: Node[] }
 interface NameDialog { title: string; initial: string; submit: (value: string) => Promise<unknown> | unknown }
 
-/** Builds a nested tree from the flat backend listing. App metadata stays out of the file UI. */
+/** Builds a nested tree from the flat backend listing (hidden entries are not shown). */
 function buildTree(entries: DirEntryDto[]): Node[] {
   const root: Node = { name: "", path: "", dir: true, children: [] };
   const index = new Map<string, Node>([["", root]]);
@@ -28,7 +28,7 @@ function buildTree(entries: DirEntryDto[]): Node[] {
   };
 
   for (const entry of entries) {
-    if (isHidden(entry.path) || entry.path === "book.json" || (entry.kind === "File" && isCanvasMetadataPath(entry.path))) continue;
+    if (isHidden(entry.path)) continue;
     if (entry.kind === "Dir") ensureDir(entry.path);
     else ensureDir(dirname(entry.path)).children.push({ name: basename(entry.path), path: entry.path, dir: false, children: [] });
   }

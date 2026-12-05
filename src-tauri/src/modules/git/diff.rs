@@ -5,7 +5,7 @@ use git2::{Delta, DiffFindOptions, DiffFlags, DiffOptions, Patch, Repository, Tr
 use super::backend::{DiffResult, FileDiff};
 use crate::modules::canvas::{diff_canvases, CanvasMeta};
 use crate::modules::error::{MosaicError, MosaicResult};
-use crate::modules::paths::ProjectPath;
+use crate::modules::paths::{layout, ProjectPath};
 
 fn err(e: git2::Error) -> MosaicError {
     MosaicError::git("diff", e.message())
@@ -26,7 +26,7 @@ fn canvas_diff(
     new_path: &Path,
     path: &ProjectPath,
 ) -> Option<crate::modules::canvas::CanvasDiff> {
-    let folder = path.to_canvas_folder()?;
+    let folder = layout::canvas_folder(path)?;
     let side = |tree: &Tree<'_>, p: &Path| -> Option<CanvasMeta> {
         match blob_bytes(repo, tree, p) {
             Some(bytes) => CanvasMeta::from_json(&bytes, folder.clone()).ok(),
@@ -95,7 +95,7 @@ pub(super) fn diff_trees(
             }
             None => String::new(),
         };
-        let canvas = if project_path.is_canvas_metadata() {
+        let canvas = if layout::canvas_folder(&project_path).is_some() {
             canvas_diff(repo, from, to, &old_path, &new_path, &project_path)
         } else {
             None

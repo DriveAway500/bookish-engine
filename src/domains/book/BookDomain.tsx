@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Panel, PanelGroup, PanelResizeHandle } from "react-resizable-panels";
 import { useBookStore, useProjectStore, useStructureStore, type ExportFormat } from "@/state";
 import { usePanelSizes } from "@/hooks";
-import { dirname, isCanvasMetadataPath } from "@/lib/paths";
+import { canvasFolders } from "@/lib/paths";
 import { BookActionBar } from "./BookActionBar";
 import { ReadingOrder } from "./ReadingOrder";
 import { Manuscript } from "./Manuscript";
@@ -28,28 +28,26 @@ export function BookDomain() {
   const canvas = useStructureStore((s) => s.selectedFolder === sourceFolder ? s.canvas : null);
   const canvasPieces = canvas?.pieces;
   const canvasConnections = canvas?.connections;
-  const folders = useMemo(() => Array.from(new Set(
-    tree.filter((entry) => entry.kind === "File" && isCanvasMetadataPath(entry.path)).map((entry) => dirname(entry.path)),
-  )).sort((a, b) => a.localeCompare(b)), [tree]);
+  const folders = useMemo(() => canvasFolders(tree), [tree]);
 
   useEffect(() => { if (!loaded) void useBookStore.getState().load(); }, [loaded]);
 
   useEffect(() => {
     if (!loaded) return;
-    const target = sourceFolder && folders.includes(sourceFolder)
+    const target = sourceFolder !== null && folders.includes(sourceFolder)
       ? sourceFolder
-      : structureFolder && folders.includes(structureFolder)
+      : structureFolder !== null && folders.includes(structureFolder)
         ? structureFolder
         : folders[0] ?? null;
     if (target !== sourceFolder) void selectSource(target);
-    else if (target && (orderFolder !== target || !initialOrderRefresh.current) && !orderLoading) {
+    else if (target !== null && (orderFolder !== target || !initialOrderRefresh.current) && !orderLoading) {
       initialOrderRefresh.current = true;
       void refreshOrder();
     }
   }, [folders, loaded, orderFolder, orderLoading, refreshOrder, selectSource, sourceFolder, structureFolder]);
 
   useEffect(() => {
-    if (!sourceFolder || !canvasPieces || !canvasConnections || orderLoading) return;
+    if (sourceFolder === null || !canvasPieces || !canvasConnections || orderLoading) return;
     const previous = requestedGraph.current;
     if (previous.folder === sourceFolder && previous.pieces === canvasPieces && previous.connections === canvasConnections) return;
     requestedGraph.current = { folder: sourceFolder, pieces: canvasPieces, connections: canvasConnections };

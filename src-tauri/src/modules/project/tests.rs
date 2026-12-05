@@ -120,7 +120,7 @@ async fn open_loads_markdown_and_canvas_and_lists_everything() {
     );
     write_disk(
         dir.path(),
-        "chars/chars.json",
+        ".mosaicplus/canvases/chars/.canvas.json",
         &String::from_utf8(meta.to_json().expect("j")).expect("u"),
     );
     let project = open(dir.path()).await;
@@ -131,6 +131,10 @@ async fn open_loads_markdown_and_canvas_and_lists_everything() {
         "non-markdown files are not loaded"
     );
     assert!(st.tree().iter().any(|d| d.path == p("image.png")));
+    assert!(
+        st.tree().iter().all(|d| !d.path.starts_with(&p(".mosaicplus"))),
+        "the app folder is not part of the author's tree"
+    );
     assert_eq!(st.load_canvas(&p("chars")).expect("canvas").pieces.len(), 1);
     project.close().await.expect("close");
 }
@@ -530,38 +534,38 @@ async fn book_json_round_trips_through_the_project() {
     let dir = tempfile::tempdir().expect("tmp");
     write_disk(
         dir.path(),
-        "book.json",
+        ".mosaicplus/book.json",
         r#"{"version":1,"readingOrder":[]}"#,
     );
     let project = open(dir.path()).await;
     let st = project.state().clone();
     assert_eq!(
-        st.read_file(&p("book.json")).as_deref(),
+        st.read_file(&p(".mosaicplus/book.json")).as_deref(),
         Some(r#"{"version":1,"readingOrder":[]}"#)
     );
     st.write_file(
-        &p("book.json"),
+        &p(".mosaicplus/book.json"),
         r#"{"version":1,"readingOrder":["a.md"]}"#.into(),
     )
     .expect("write");
     project.flush().await.expect("flush");
-    assert!(read_to_string(dir.path(), "book.json").contains("a.md"));
+    assert!(read_to_string(dir.path(), ".mosaicplus/book.json").contains("a.md"));
     project.close().await.expect("close");
 
     // no book.json yet: NOT_FOUND on read, then create + write works
     let fresh = tempfile::tempdir().expect("fresh");
     let project = open(fresh.path()).await;
-    assert!(project.state().read_file(&p("book.json")).is_none());
+    assert!(project.state().read_file(&p(".mosaicplus/book.json")).is_none());
     project
         .state()
-        .create_file(&p("book.json"))
+        .create_file(&p(".mosaicplus/book.json"))
         .expect("create");
     project
         .state()
-        .write_file(&p("book.json"), "{}".into())
+        .write_file(&p(".mosaicplus/book.json"), "{}".into())
         .expect("write");
     project.flush().await.expect("flush");
-    assert_eq!(read_to_string(fresh.path(), "book.json"), "{}");
+    assert_eq!(read_to_string(fresh.path(), ".mosaicplus/book.json"), "{}");
     project.close().await.expect("close");
 }
 
@@ -629,5 +633,153 @@ async fn file_at_reads_old_versions_through_the_project() {
     let log = project.log(5, 0).await.expect("log");
     assert_eq!(log[0].parents, vec![c1.id.clone()]);
     assert!(log[1].parents.is_empty());
+    project.close().await.expect("close");
+}
+
+// ---- the `.mosaicplus/` layout on disk ------------------------------------------
+
+fn json_files(root: &Path) -> Vec<String> {
+    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("read_dir").flatten() {
+            let path = entry.path();
+            if path.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if path.is_dir() {
+                walk(&path, root, out);
+            } else if path.extension().is_some_and(|e| e == "json") {
+                out.push(
+                    path.strip_prefix(root)
+                        .expect("inside")
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out.sort();
+    out
+}
+
+fn layout_of(piece: &str) -> crate::modules::canvas::PieceLayout {
+    let _ = piece;
+    crate::modules::canvas::PieceLayout {
+        x: 0.0,
+        y: 0.0,
+        w: 10.0,
+        h: 10.0,
+        collapsed: false,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn app_json_files_live_only_in_the_hidden_app_folder() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let project = open(dir.path()).await;
+    let st = project.state().clone();
+    st.create_dir(&p("novel")).expect("dir");
+    st.create_file(&p("novel/one.md")).expect("file");
+    st.create_file(&p("intro.md")).expect("file");
+
+    let mut inner = crate::modules::canvas::CanvasMeta::new(p("novel"));
+    inner.pieces.insert(p("novel/one.md"), layout_of("one"));
+    st.save_canvas(&p("novel"), inner).expect("save novel canvas");
+
+    // the project root gets a canvas too
+    let mut root = crate::modules::canvas::CanvasMeta::new(ProjectPath::root());
+    root.pieces.insert(p("novel"), layout_of("novel"));
+    root.pieces.insert(p("intro.md"), layout_of("intro"));
+    st.save_canvas(&ProjectPath::root(), root).expect("save root canvas");
+
+    st.create_file(&crate::modules::paths::layout::book_file()).expect("book");
+    st.write_file(&crate::modules::paths::layout::book_file(), "{}".into())
+        .expect("write book");
+    project.flush().await.expect("flush");
+
+    assert_eq!(
+        json_files(dir.path()),
+        [
+            ".mosaicplus/book.json",
+            ".mosaicplus/canvases/.canvas.json",
+            ".mosaicplus/canvases/novel/.canvas.json",
+        ],
+        "nothing but the app folder holds JSON, and the author's folders stay clean"
+    );
+    assert!(!dir.path().join("novel/novel.json").exists());
+    project.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn canvases_including_the_root_survive_reopening_the_project() {
+    let dir = tempfile::tempdir().expect("tmp");
+    {
+        let project = open(dir.path()).await;
+        let st = project.state().clone();
+        st.create_file(&p("a.md")).expect("file");
+        let mut root = crate::modules::canvas::CanvasMeta::new(ProjectPath::root());
+        root.pieces.insert(p("a.md"), layout_of("a"));
+        st.save_canvas(&ProjectPath::root(), root).expect("save");
+        project.close().await.expect("close flushes");
+    }
+    let project = open(dir.path()).await;
+    let loaded = project
+        .state()
+        .load_canvas(&ProjectPath::root())
+        .expect("root canvas loads after reopening");
+    assert!(loaded.pieces.contains_key(&p("a.md")));
+    project.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn renaming_or_deleting_a_folder_moves_or_removes_its_canvas_on_disk() {
+    let dir = tempfile::tempdir().expect("tmp");
+    write_disk(dir.path(), "old/x.md", "x");
+    write_disk(dir.path(), "gone/y.md", "y");
+    let project = open(dir.path()).await;
+    let st = project.state().clone();
+    for (folder, piece) in [("old", "old/x.md"), ("gone", "gone/y.md")] {
+        let mut meta = crate::modules::canvas::CanvasMeta::new(p(folder));
+        meta.pieces.insert(p(piece), layout_of(piece));
+        st.save_canvas(&p(folder), meta).expect("save");
+    }
+    project.flush().await.expect("flush");
+    assert!(dir.path().join(".mosaicplus/canvases/old/.canvas.json").is_file());
+
+    st.rename(&p("old"), &p("new")).expect("rename");
+    st.delete(&p("gone")).expect("delete");
+    project.flush().await.expect("flush");
+
+    assert_eq!(
+        json_files(dir.path()),
+        [".mosaicplus/canvases/new/.canvas.json"],
+        "the canvas followed the rename and the deleted folder's canvas is gone"
+    );
+    assert!(st.load_canvas(&p("new")).expect("load").pieces.contains_key(&p("new/x.md")));
+    project.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exporting_from_the_project_root_uses_the_root_canvas() {
+    let dir = tempfile::tempdir().expect("tmp");
+    write_disk(dir.path(), "b.md", "# B\n");
+    write_disk(dir.path(), "a.md", "# A\n");
+    let project = open(dir.path()).await;
+    let st = project.state().clone();
+    let mut root = crate::modules::canvas::CanvasMeta::new(ProjectPath::root());
+    root.pieces.insert(p("a.md"), layout_of("a"));
+    root.pieces.insert(p("b.md"), layout_of("b"));
+    root.connections.push(crate::modules::canvas::Connection {
+        id: 1,
+        from: p("b.md"),
+        to: p("a.md"),
+        label: String::new(),
+    });
+    st.save_canvas(&ProjectPath::root(), root).expect("save");
+    let report = crate::modules::export::resolve_reading_flow(&st, &ProjectPath::root())
+        .expect("reading order for the root");
+    let names: Vec<_> = report.paths.iter().map(|p| p.to_string()).collect();
+    assert_eq!(names, ["b.md", "a.md"], "the arrow b → a decides, not the file names");
     project.close().await.expect("close");
 }

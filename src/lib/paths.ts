@@ -19,17 +19,25 @@ export function uniqueName(folder: string, base: string, ext: string, existing: 
   return candidate;
 }
 
-/** Exact backend convention: `<folder>/<folder-basename>.json`. The project root has no canvas. */
-export const canvasMetadataPath = (folder: string) =>
-  folder ? `${folder}/${basename(folder)}.json` : null;
+/** Hidden folder at the project root where the app keeps its own files. */
+export const APP_DIR = ".mosaicplus";
+export const BOOK_FILE = `${APP_DIR}/book.json`;
 
-export const isCanvasMetadataPath = (path: string) => {
-  const folder = dirname(path);
-  return folder !== "" && path === canvasMetadataPath(folder);
-};
+/** Backend convention: `.mosaicplus/canvases/<folder>/.canvas.json`; the project root (`""`) has one too. */
+export const canvasFilePath = (folder: string) =>
+  folder ? `${APP_DIR}/canvases/${folder}/.canvas.json` : `${APP_DIR}/canvases/.canvas.json`;
 
-export const isProjectMetadataPath = (path: string) =>
-  path === "book.json" || isCanvasMetadataPath(path);
+export const isAppPath = (path: string) => path === APP_DIR || path.startsWith(`${APP_DIR}/`);
+
+/** Folders that can be shown as a canvas: the project root plus every visible folder holding Markdown. */
+export function canvasFolders(tree: { kind: string; path: string }[]): string[] {
+  const markdown = tree.filter((e) => e.kind === "File" && isMarkdown(e.path) && !isHidden(e.path)).map((e) => e.path);
+  const dirs = tree
+    .filter((e) => e.kind === "Dir" && !isHidden(e.path) && markdown.some((m) => m.startsWith(`${e.path}/`)))
+    .map((e) => e.path)
+    .sort((a, b) => a.localeCompare(b));
+  return markdown.length > 0 ? ["", ...dirs] : dirs;
+}
 
 export const pathMatches = (path: string, parent: string) =>
   path === parent || path.startsWith(`${parent}/`);

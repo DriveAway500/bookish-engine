@@ -113,7 +113,7 @@ async fn author_journey() {
     // 3. flush: disk now equals memory and nothing is pending
     project.flush().await.expect("flush");
     assert_eq!(read(&book, "chapters/one.md"), "# One\nThe beginning.");
-    let json = read(&book, "chapters/chapters.json");
+    let json = read(&book, ".mosaicplus/canvases/chapters/.canvas.json");
     assert!(
         json.contains("\"one.md\"") && !json.contains("chapters/one.md"),
         "relative keys on disk"
@@ -184,11 +184,12 @@ async fn author_journey() {
         .await
         .expect("commit 2");
 
-    // 7. renaming the canvas folder keeps the canvas (and its metadata file) valid
+    // 7. renaming the canvas folder keeps the canvas (its mirror in .mosaicplus follows)
     st.rename(&p("chapters"), &p("story")).expect("rename");
     project.flush().await.expect("flush rename");
-    assert!(book.join("story/story.json").is_file());
-    assert!(!book.join("story/chapters.json").exists());
+    assert!(book.join(".mosaicplus/canvases/story/.canvas.json").is_file());
+    assert!(!book.join(".mosaicplus/canvases/chapters").exists());
+    assert!(!book.join("story/story.json").exists(), "nothing but the app folder holds canvas files");
     assert!(!book.join("chapters").exists());
     let moved = st.load_canvas(&p("story")).expect("canvas after rename");
     assert!(moved.pieces.contains_key(&p("story/one.md")));

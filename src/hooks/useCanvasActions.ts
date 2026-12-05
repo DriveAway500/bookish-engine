@@ -26,7 +26,7 @@ export function useCanvasActions() {
   const addExistingPiece = useCallback(async (path: string, at: { x: number; y: number }) => {
     const s = useStructureStore.getState();
     const folder = s.selectedFolder;
-    if (!folder) return;
+    if (folder === null) return;
     if (s.canvas?.pieces[path]) { s.updatePiece(path, at); return; }
     const tree = useProjectStore.getState().tree;
     if (!canvasEntriesForFolder(tree, folder).includes(path)) return;

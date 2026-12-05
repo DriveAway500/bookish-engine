@@ -3,7 +3,7 @@ import { FileText, Search } from "lucide-react";
 import { useProjectStore } from "@/state";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import { Input } from "@/shared/ui/misc";
-import { basename, dirname, isHidden, isMarkdown, isProjectMetadataPath } from "@/lib/paths";
+import { basename, dirname, isHidden, isMarkdown } from "@/lib/paths";
 
 interface Props {
   open: boolean;
@@ -21,7 +21,7 @@ export function FilePicker({ open, onOpenChange, onPick, title = "Open a file", 
   const files = useMemo(() => {
     const ql = q.trim().toLowerCase();
     return tree
-      .filter((e) => e.kind === "File" && !isHidden(e.path) && !exclude.includes(e.path) && !isProjectMetadataPath(e.path) && (markdownOnly ? isMarkdown(e.path) : true))
+      .filter((e) => e.kind === "File" && !isHidden(e.path) && !exclude.includes(e.path) && (markdownOnly ? isMarkdown(e.path) : true))
       .filter((e) => !ql || e.path.toLowerCase().includes(ql))
       .sort((a, b) => a.path.localeCompare(b.path));
   }, [tree, q, exclude, markdownOnly]);

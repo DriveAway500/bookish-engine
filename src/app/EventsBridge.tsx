@@ -9,7 +9,7 @@ import {
   useStructureStore,
   useVersionsStore,
 } from "@/state";
-import { canvasMetadataPath } from "@/lib/paths";
+import { BOOK_FILE, canvasFilePath } from "@/lib/paths";
 import { canvasEntriesForFolder } from "@/hooks/useSelectFolder";
 import { useNoticesStore } from "@/state/notices";
 
@@ -33,7 +33,7 @@ export function EventsBridge() {
         const book = useBookStore.getState();
         editor.onExternalChange(event.path, event.kind);
 
-        if (event.kind === "Removed" && event.path !== "book.json" && event.path !== canvasMetadataPath(structure.selectedFolder ?? "")) {
+        if (event.kind === "Removed" && event.path !== BOOK_FILE && event.path !== canvasFilePath(structure.selectedFolder ?? "")) {
           structure.removePaths(event.path);
           book.removePaths(event.path);
         }
@@ -41,22 +41,22 @@ export function EventsBridge() {
         void useProjectStore.getState().refreshTree().then(async () => {
           const current = useStructureStore.getState();
           const folder = current.selectedFolder;
-          const metadataPath = canvasMetadataPath(folder ?? "");
           const treeStructureChanged = event.kind === "Created" || event.kind === "Removed";
+          const insideFolder = (path: string, parent: string) => parent === "" || path.startsWith(`${parent}/`);
           const affectsFolderCanvas = folder !== null
-            && (event.path === metadataPath || (treeStructureChanged && event.path.startsWith(`${folder}/`)));
-          if (folder && !current.canvasDirty && affectsFolderCanvas) {
+            && (event.path === canvasFilePath(folder) || (treeStructureChanged && insideFolder(event.path, folder)));
+          if (folder !== null && !current.canvasDirty && affectsFolderCanvas) {
             const entries = canvasEntriesForFolder(useProjectStore.getState().tree, folder);
             await current.selectFolder(folder, entries);
           }
           const bookSource = useBookStore.getState().sourceFolder;
           const affectsBookSource = bookSource !== null
-            && (event.path === canvasMetadataPath(bookSource)
-              || (treeStructureChanged && event.path.startsWith(`${bookSource}/`)));
+            && (event.path === canvasFilePath(bookSource)
+              || (treeStructureChanged && insideFolder(event.path, bookSource)));
           if (affectsBookSource) await useBookStore.getState().refreshOrder();
         }).catch((error) => useNoticesStore.getState().report(error, "external-change-tree"));
 
-        if (event.path === "book.json" && !book.orderLoading) {
+        if (event.path === BOOK_FILE && !book.orderLoading) {
           void book.load();
         }
       },
@@ -92,7 +92,7 @@ export function EventsBridge() {
             return editor.reloadFromDisk(tab.path);
           });
 
-          if (structure.selectedFolder && !structure.canvasDirty) {
+          if (structure.selectedFolder !== null && !structure.canvasDirty) {
             const folder = structure.selectedFolder;
             const entries = canvasEntriesForFolder(project.tree, folder);
             tasks.push(structure.selectFolder(folder, entries));

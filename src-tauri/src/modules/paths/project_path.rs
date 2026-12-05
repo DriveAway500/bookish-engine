@@ -170,43 +170,6 @@ impl ProjectPath {
         self.0.to_string_lossy()
     }
 
-    /// `<folder>/<folder>.json` with extension exactly `json`.
-    pub fn is_canvas_metadata(&self) -> bool {
-        if self.extension() != Some("json") {
-            return false;
-        }
-        let stem = match self.0.file_stem().and_then(|s| s.to_str()) {
-            Some(s) => s,
-            None => return false,
-        };
-        match self.parent_folder() {
-            Some(p) if !p.is_root() => p.file_name() == stem,
-            _ => false,
-        }
-    }
-
-    /// The canvas folder when this is a canvas metadata file.
-    pub fn to_canvas_folder(&self) -> Option<ProjectPath> {
-        if self.is_canvas_metadata() {
-            self.parent_folder()
-        } else {
-            None
-        }
-    }
-
-    /// Metadata file of a canvas folder (`None` for the root).
-    pub fn canvas_metadata_for(folder: &ProjectPath) -> Option<ProjectPath> {
-        if folder.is_root() {
-            return None;
-        }
-        let name = folder.file_name();
-        Some(ProjectPath(PathBuf::from(format!(
-            "{}/{}.json",
-            folder.to_string_lossy(),
-            name
-        ))))
-    }
-
     /// Component-wise prefix test (`ab/c` does not start with `a`).
     pub fn starts_with(&self, other: &ProjectPath) -> bool {
         self.0.starts_with(&other.0)
@@ -314,24 +277,6 @@ mod tests {
         assert!(!p("ab/c").starts_with(&p("a")));
         assert!(p("a/c").starts_with(&p("a")));
         assert!(p("a").starts_with(&ProjectPath::root()));
-    }
-
-    #[test]
-    fn canvas_metadata_rules() {
-        assert!(p("characters/characters.json").is_canvas_metadata());
-        assert_eq!(
-            p("characters/characters.json").to_canvas_folder(),
-            Some(p("characters"))
-        );
-        assert_eq!(p("root.json").to_canvas_folder(), None);
-        assert_eq!(p("a/b.json").to_canvas_folder(), None);
-        assert!(!p("a/a.JSON").is_canvas_metadata());
-        assert!(p("book/chars/chars.json").is_canvas_metadata());
-        assert_eq!(
-            ProjectPath::canvas_metadata_for(&p("book/chars")),
-            Some(p("book/chars/chars.json"))
-        );
-        assert_eq!(ProjectPath::canvas_metadata_for(&ProjectPath::root()), None);
     }
 
     #[test]

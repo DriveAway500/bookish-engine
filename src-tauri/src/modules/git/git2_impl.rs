@@ -829,24 +829,25 @@ mod tests {
         );
     }
 
+    const CANVAS_FILE: &str = ".mosaicplus/canvases/chars/.canvas.json";
     const CANVAS_A: &str = r#"{"schemaVersion":1,"pieces":{"a.md":{"x":0,"y":0,"w":10,"h":10,"collapsed":false}},"connections":[],"viewState":{"panX":0,"panY":0,"zoom":1}}"#;
     const CANVAS_B: &str = r#"{"schemaVersion":1,"pieces":{"a.md":{"x":50,"y":0,"w":10,"h":10,"collapsed":false},"b.md":{"x":0,"y":0,"w":10,"h":10,"collapsed":false}},"connections":[],"viewState":{"panX":0,"panY":0,"zoom":1}}"#;
 
     #[test]
     fn diff_has_text_and_canvas_diff_and_survives_bad_json() {
         let (dir, git) = init();
-        put(dir.path(), "chars/chars.json", CANVAS_A);
+        put(dir.path(), CANVAS_FILE, CANVAS_A);
         put(dir.path(), "chars/a.md", "line1\n");
         put(dir.path(), "blob.bin", "\u{0}\u{1}\u{2}binary");
         let c1 = git.commit("one", &author()).expect("c1");
-        put(dir.path(), "chars/chars.json", CANVAS_B);
+        put(dir.path(), CANVAS_FILE, CANVAS_B);
         put(dir.path(), "chars/a.md", "line1\nline2\n");
         let c2 = git.commit("two", &author()).expect("c2");
         let d = git.diff(&c1.id, &c2.id).expect("diff");
         let canvas = d
             .files
             .iter()
-            .find(|f| f.path == pp("chars/chars.json"))
+            .find(|f| f.path == pp(CANVAS_FILE))
             .expect("canvas file");
         let cd = canvas.canvas.as_ref().expect("semantic diff");
         assert_eq!(cd.added_pieces, vec![pp("chars/b.md")]);
@@ -859,7 +860,7 @@ mod tests {
         assert!(md.textual.contains("+line2"));
         assert!(md.canvas.is_none());
 
-        put(dir.path(), "chars/chars.json", "{broken");
+        put(dir.path(), CANVAS_FILE, "{broken");
         let c3 = git.commit("three", &author()).expect("c3");
         let d = git
             .diff(&c2.id, &c3.id)
@@ -867,7 +868,7 @@ mod tests {
         let f = d
             .files
             .iter()
-            .find(|f| f.path == pp("chars/chars.json"))
+            .find(|f| f.path == pp(CANVAS_FILE))
             .expect("f");
         assert!(f.canvas.is_none());
         assert!(f.textual.contains("broken"));

@@ -1,7 +1,6 @@
-//! Pure canvas model: schema, migration, validation and semantic diff. No I/O.
+//! Pure canvas model: schema, validation and semantic diff. No I/O.
 
 mod diff;
-mod migrate;
 mod schema;
 mod validate;
 

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { ChevronRight, FileText, Folder } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useProjectStore, useStructureStore, useUiConfigStore } from "@/state";
 import { useCanvasActions, useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
 import { Button } from "@/shared/ui/button";
 import { EmptyState, Spinner } from "@/shared/ui/misc";
 import { clamp } from "@/lib/utils";
-import { isDirectChild, isHidden, isMarkdown, isProjectMetadataPath, segments } from "@/lib/paths";
+import { segments } from "@/lib/paths";
 import { Piece } from "./Piece";
 import { ConnectionArrow, ConnectionLabel } from "./Connection";
 import { CanvasNavigator } from "./CanvasNavigator";
@@ -262,7 +262,6 @@ export function Canvas() {
   };
 
   if (folder === null) return <EmptyState title="Select a folder to view its canvas" className="canvas-dots" />;
-  if (folder === "") return <ProjectRootFiles />;
 
   const crumbs = segments(folder);
 
@@ -270,7 +269,9 @@ export function Canvas() {
     <div className="flex h-full min-w-0 flex-col bg-bg">
       <div className="flex h-12 shrink-0 items-center justify-between border-b border-border px-5">
         <nav className="flex min-w-0 items-center gap-1.5 overflow-hidden text-[13px] text-muted" aria-label="Folder">
-          <button type="button" onClick={() => void selectFolder("")} className="shrink-0 rounded px-1 hover:bg-hover hover:text-fg">project</button>
+          {crumbs.length === 0
+            ? <span aria-current="page" className="shrink-0 px-1 font-semibold text-fg">project</span>
+            : <button type="button" onClick={() => void selectFolder("")} className="shrink-0 rounded px-1 hover:bg-hover hover:text-fg">project</button>}
           {crumbs.map((crumb, index) => {
             const path = crumbs.slice(0, index + 1).join("/");
             const current = index === crumbs.length - 1;
@@ -416,47 +417,5 @@ export function Canvas() {
         </div>
       )}
     </div>
-  );
-}
-
-/** The project root is a file list, not a canvas. */
-function ProjectRootFiles() {
-  const tree = useProjectStore((state) => state.tree);
-  const selectFolder = useSelectFolder();
-  const openFile = useOpenFile();
-  const ops = useFileOps();
-  const entries = useMemo(() => tree
-    .filter((entry) => isDirectChild(entry.path, "") && !isHidden(entry.path) && !isProjectMetadataPath(entry.path))
-    .sort((a, b) => a.kind === b.kind ? a.path.localeCompare(b.path) : a.kind === "Dir" ? -1 : 1), [tree]);
-
-  return (
-    <section className="flex h-full min-w-0 flex-col bg-bg" aria-label="Project root files">
-      <div className="flex h-12 shrink-0 items-center border-b border-border px-5">
-        <h2 className="text-[13px] font-semibold">Project root</h2>
-        <span className="ml-3 text-xs text-muted">The root has no canvas</span>
-      </div>
-      <div className="scroll-y min-h-0 flex-1 p-5">
-        {entries.length ? (
-          <ul className="max-w-2xl divide-y divide-border rounded-card border border-border bg-card">
-            {entries.map((entry) => {
-              const directory = entry.kind === "Dir";
-              const markdown = !directory && isMarkdown(entry.path);
-              return (
-                <li key={entry.path}>
-                  <button
-                    onClick={() => directory ? void selectFolder(entry.path) : markdown ? void openFile(entry.path) : void ops.revealOnDisk(entry.path)}
-                    className="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[13px] hover:bg-hover"
-                  >
-                    {directory ? <Folder size={14} className="text-muted" /> : <FileText size={14} className="text-muted" />}
-                    <span className="truncate">{entry.path}</span>
-                    {!markdown && !directory && <span className="ml-auto text-[10px] text-faint">Reveal on disk</span>}
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        ) : <div className="flex h-full flex-col items-center justify-center gap-2 text-center text-muted"><p>This project root is empty</p><p className="text-xs">Create a folder or Markdown file to start organizing your work.</p></div>}
-      </div>
-    </section>
   );
 }

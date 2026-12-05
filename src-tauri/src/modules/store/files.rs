@@ -9,7 +9,7 @@ use super::state::{FileEntry, Mode, ProjectState};
 use crate::modules::canvas::CanvasMeta;
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::fs::hash_bytes;
-use crate::modules::paths::{DirEntry, EntryKind, ProjectPath};
+use crate::modules::paths::{layout, DirEntry, EntryKind, ProjectPath};
 use crate::modules::persist::PersistCommand;
 
 fn remap(p: &ProjectPath, from: &ProjectPath, to: &ProjectPath) -> ProjectPath {
@@ -38,6 +38,18 @@ fn not_root(path: &ProjectPath) -> MosaicResult<()> {
     if path.is_root() {
         Err(MosaicError::InvalidPath {
             reason: "the project root cannot be targeted by this operation".into(),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// The app's own folder is managed by the app: authors cannot create, move or
+/// delete anything inside it through the file operations.
+fn not_app_path(path: &ProjectPath) -> MosaicResult<()> {
+    if layout::is_app_path(path) {
+        Err(MosaicError::InvalidPath {
+            reason: format!("`{}` is managed by the app", layout::APP_DIR),
         })
     } else {
         Ok(())
@@ -161,9 +173,7 @@ impl ProjectState {
         }
         self.emit_all(ev);
         self.tree_touch(path, size, now);
-        if path.is_canvas_metadata() {
-            self.refresh_canvas(path, &arc);
-        }
+        self.refresh_canvas(path, &arc);
         self.enqueue_write(path)
     }
 
@@ -179,7 +189,9 @@ impl ProjectState {
                 path: path.as_path().to_path_buf(),
             });
         }
-        if !self.parent_exists(path) {
+        if layout::is_app_path(path) {
+            self.ensure_app_dirs(path);
+        } else if !self.parent_exists(path) {
             return Err(MosaicError::not_found(
                 path.parent_folder()
                     .unwrap_or_else(ProjectPath::root)
@@ -214,9 +226,30 @@ impl ProjectState {
         self.enqueue_write(path)
     }
 
+    /// Records the folders above an app file in memory; the persistence worker
+    /// creates them on disk together with the file.
+    fn ensure_app_dirs(&self, path: &ProjectPath) {
+        let mut parent = path.parent_folder();
+        while let Some(dir) = parent {
+            if dir.is_root() {
+                break;
+            }
+            if self.tree_kind(&dir).is_none() {
+                self.tree_upsert(DirEntry {
+                    path: dir.clone(),
+                    kind: EntryKind::Dir,
+                    size: 0,
+                    modified: SystemTime::now(),
+                });
+            }
+            parent = dir.parent_folder();
+        }
+    }
+
     /// Creates a directory (and queues its creation on disk).
     pub fn create_dir(&self, path: &ProjectPath) -> MosaicResult<()> {
         not_root(path)?;
+        not_app_path(path)?;
         if self.contains(path) {
             return Err(MosaicError::AlreadyExists {
                 path: path.as_path().to_path_buf(),
@@ -239,12 +272,8 @@ impl ProjectState {
         self.send_structural(PersistCommand::CreateDir { path: path.clone() })
     }
 
-    /// Deletes a file or folder (recursively); the disk side goes to the OS trash.
-    pub fn delete(&self, path: &ProjectPath) -> MosaicResult<()> {
-        not_root(path)?;
-        if !self.contains(path) {
-            return Err(MosaicError::not_found(path.as_path()));
-        }
+    /// Forgets everything stored under `path` (memory only).
+    fn forget_subtree(&self, path: &ProjectPath) {
         let doomed: Vec<ProjectPath> = self
             .files
             .iter()
@@ -256,21 +285,77 @@ impl ProjectState {
             let changed = self.take_entry(&p);
             Self::dirty_event(changed, &mut ev);
         }
-        self.canvases.retain(|k, _| !k.starts_with(path));
-        if let Some(folder) = path.to_canvas_folder() {
-            self.canvases.remove(&folder);
-        }
         self.tree_remove_subtree(path);
-        ev.push(DomainEvent::TreeChanged);
         self.emit_all(ev);
-        self.send_structural(PersistCommand::Delete { path: path.clone() })
     }
 
-    /// Renames a file or folder. Renaming a canvas folder also renames its
-    /// metadata file (`<old>.json` → `<new>.json`) and re-keys the canvas cache.
+    /// Drops the canvases of `folder` and of every folder below it.
+    fn delete_canvas_data(&self, folder: &ProjectPath) -> MosaicResult<()> {
+        self.canvases.retain(|k, _| !k.starts_with(folder));
+        let mirror = match layout::canvas_dir(folder) {
+            Ok(m) => m,
+            Err(_) => return Ok(()), // hidden folders have none
+        };
+        if !self.contains(&mirror) {
+            return Ok(());
+        }
+        self.forget_subtree(&mirror);
+        self.send_structural(PersistCommand::Delete { path: mirror })
+    }
+
+    /// Deletes a file or folder (recursively); the disk side goes to the OS
+    /// trash. Canvases of the deleted folders go with them.
+    pub fn delete(&self, path: &ProjectPath) -> MosaicResult<()> {
+        not_root(path)?;
+        not_app_path(path)?;
+        if !self.contains(path) {
+            return Err(MosaicError::not_found(path.as_path()));
+        }
+        let is_dir = self.tree_kind(path) == Some(EntryKind::Dir);
+        self.forget_subtree(path);
+        self.emit(DomainEvent::TreeChanged);
+        self.send_structural(PersistCommand::Delete { path: path.clone() })?;
+        if is_dir {
+            self.delete_canvas_data(path)?;
+        }
+        Ok(())
+    }
+
+    /// Moves every entry under `from` to `to` in memory; returns the new file keys.
+    fn move_subtree(&self, from: &ProjectPath, to: &ProjectPath) -> Vec<ProjectPath> {
+        let moved: Vec<ProjectPath> = self
+            .files
+            .iter()
+            .filter(|e| e.key().starts_with(from))
+            .map(|e| e.key().clone())
+            .collect();
+        let mut new_keys = Vec::with_capacity(moved.len());
+        for old in &moved {
+            if let Some((_, entry)) = self.files.remove(old) {
+                let new = remap(old, from, to);
+                self.files.insert(new.clone(), entry);
+                new_keys.push(new);
+            }
+        }
+        let mut t = self.tree.write();
+        let keys: Vec<ProjectPath> = t.keys().filter(|k| k.starts_with(from)).cloned().collect();
+        for k in keys {
+            if let Some(mut d) = t.remove(&k) {
+                let new = remap(&k, from, to);
+                d.path = new.clone();
+                t.insert(new, d);
+            }
+        }
+        new_keys
+    }
+
+    /// Renames a file or folder. The canvases of a renamed folder (and of its
+    /// sub-folders) follow, because their mirror folder is renamed with it.
     pub fn rename(&self, from: &ProjectPath, to: &ProjectPath) -> MosaicResult<()> {
         not_root(from)?;
         not_root(to)?;
+        not_app_path(from)?;
+        not_app_path(to)?;
         if !self.contains(from) {
             return Err(MosaicError::not_found(from.as_path()));
         }
@@ -293,97 +378,53 @@ impl ProjectState {
         }
         let is_dir = self.tree_kind(from) == Some(EntryKind::Dir);
 
-        // Canvas folder renamed to a different name: metadata file follows.
-        let meta_rename = if is_dir && from.file_name() != to.file_name() {
-            match ProjectPath::canvas_metadata_for(from) {
-                Some(old_meta) if self.contains(&old_meta) => {
-                    let new_meta = ProjectPath::canvas_metadata_for(to);
-                    if let Some(new_meta) = &new_meta {
-                        // The new name must be free *inside the folder being moved*.
-                        let clash = remap(new_meta, to, from);
-                        if self.contains(&clash) {
-                            return Err(MosaicError::AlreadyExists {
-                                path: new_meta.as_path().to_path_buf(),
-                            });
+        // Canvas data of a moved folder: stale data left at the destination is
+        // dropped first, and data cannot follow a folder that becomes hidden.
+        let mut canvas_move = None;
+        if is_dir {
+            if let Ok(old_mirror) = layout::canvas_dir(from) {
+                match layout::canvas_dir(to) {
+                    Ok(new_mirror) => {
+                        self.delete_canvas_data(to)?;
+                        if self.contains(&old_mirror) {
+                            canvas_move = Some((old_mirror, new_mirror));
                         }
                     }
-                    new_meta.map(|n| (remap(&old_meta, from, to), n))
+                    Err(_) => self.delete_canvas_data(from)?,
                 }
-                _ => None,
             }
-        } else {
-            None
-        };
+        }
 
-        // 1. memory: files
-        let moved: Vec<ProjectPath> = self
-            .files
-            .iter()
-            .filter(|e| e.key().starts_with(from))
-            .map(|e| e.key().clone())
-            .collect();
-        let mut new_keys = Vec::with_capacity(moved.len());
-        for old in &moved {
-            if let Some((_, entry)) = self.files.remove(old) {
-                let new = remap(old, from, to);
-                self.files.insert(new.clone(), entry);
-                new_keys.push(new);
-            }
+        let mut new_keys = self.move_subtree(from, to);
+        if let Some((old_mirror, new_mirror)) = &canvas_move {
+            new_keys.extend(self.move_subtree(old_mirror, new_mirror));
         }
-        // 2. memory: tree
-        {
-            let mut t = self.tree.write();
-            let keys: Vec<ProjectPath> =
-                t.keys().filter(|k| k.starts_with(from)).cloned().collect();
-            for k in keys {
-                if let Some(mut d) = t.remove(&k) {
-                    let new = remap(&k, from, to);
-                    d.path = new.clone();
-                    t.insert(new, d);
-                }
-            }
-        }
-        // 3. memory: canvas cache (root-relative paths must follow the move)
-        let canv: Vec<ProjectPath> = self
+        let cached: Vec<ProjectPath> = self
             .canvases
             .iter()
             .filter(|e| e.key().starts_with(from))
             .map(|e| e.key().clone())
             .collect();
-        for k in canv {
+        for k in cached {
             if let Some((_, meta)) = self.canvases.remove(&k) {
                 let m = remap_meta(&meta, from, to);
                 self.canvases.insert(m.folder.clone(), m);
             }
         }
-        // 4. metadata file follows the folder name
-        if let Some((old_meta, new_meta)) = &meta_rename {
-            if let Some((_, entry)) = self.files.remove(old_meta) {
-                self.files.insert(new_meta.clone(), entry);
-                new_keys.retain(|k| k != old_meta);
-                new_keys.push(new_meta.clone());
-            }
-            let mut t = self.tree.write();
-            if let Some(mut d) = t.remove(old_meta) {
-                d.path = new_meta.clone();
-                t.insert(new_meta.clone(), d);
-            }
-        }
         self.emit(DomainEvent::TreeChanged);
 
-        // 5. persistence, in order
         self.send_structural(PersistCommand::Rename {
             from: from.clone(),
             to: to.clone(),
         })?;
-        if let Some((old_meta, new_meta)) = meta_rename {
+        if let Some((old_mirror, new_mirror)) = canvas_move {
             self.send_structural(PersistCommand::Rename {
-                from: old_meta,
-                to: new_meta,
+                from: old_mirror,
+                to: new_mirror,
             })?;
         }
-        // 6. writes queued under the old names were flushed before the rename by
-        //    the worker; re-queue dirty entries so they settle under the new names.
+        // Writes queued under the old names were flushed before the rename by
+        // the worker; re-queue dirty entries so they settle under the new names.
         for k in new_keys {
             if let Some(mut e) = self.files.get_mut(&k) {
                 let before = e.flags();
@@ -398,9 +439,10 @@ impl ProjectState {
     // ---- canvases ----------------------------------------------------------------
 
     /// Validates, serializes and queues canvas metadata. Never touches Git.
+    /// The project root (`folder` empty) has a canvas like any other folder.
     pub fn save_canvas(&self, folder: &ProjectPath, mut meta: CanvasMeta) -> MosaicResult<()> {
-        not_root(folder)?;
-        if self.tree_kind(folder) != Some(EntryKind::Dir) {
+        let meta_path = layout::canvas_file(folder)?;
+        if !self.is_dir(folder) {
             return Err(MosaicError::not_found(folder.as_path()));
         }
         meta.folder = folder.clone();
@@ -413,13 +455,8 @@ impl ProjectState {
                 reason: format!("pieces do not exist: {}", names.join(", ")),
             });
         }
-        let bytes = meta.to_json()?;
-        let text = String::from_utf8(bytes)
+        let text = String::from_utf8(meta.to_json()?)
             .map_err(|_| MosaicError::internal("canvas JSON is not UTF-8"))?;
-        let meta_path =
-            ProjectPath::canvas_metadata_for(folder).ok_or_else(|| MosaicError::InvalidPath {
-                reason: "the root is not a canvas".into(),
-            })?;
         meta.schema_version = crate::modules::canvas::CURRENT_SCHEMA_VERSION;
         self.canvases.insert(folder.clone(), meta);
 
@@ -436,11 +473,7 @@ impl ProjectState {
 
     /// Author-initiated: creates the folder if needed and an empty canvas.
     pub fn create_canvas(&self, folder: &ProjectPath) -> MosaicResult<CanvasMeta> {
-        not_root(folder)?;
-        let meta_path =
-            ProjectPath::canvas_metadata_for(folder).ok_or_else(|| MosaicError::InvalidPath {
-                reason: "the root is not a canvas".into(),
-            })?;
+        let meta_path = layout::canvas_file(folder)?;
         if self.contains(&meta_path) {
             return Err(MosaicError::AlreadyExists {
                 path: meta_path.as_path().to_path_buf(),
@@ -448,7 +481,7 @@ impl ProjectState {
         }
         if !self.contains(folder) {
             self.create_dir(folder)?;
-        } else if self.tree_kind(folder) != Some(EntryKind::Dir) {
+        } else if !self.is_dir(folder) {
             return Err(MosaicError::InvalidPath {
                 reason: "canvas target is not a folder".into(),
             });

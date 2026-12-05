@@ -9,7 +9,7 @@ use super::state::{
 };
 use crate::modules::error::{ConflictKind, MosaicError, MosaicResult};
 use crate::modules::fs::{self, Blake3Hash, FsEvent, Probe, ScanOptions, TEMP_PREFIX};
-use crate::modules::paths::{DirEntry, EntryKind, ProjectPath};
+use crate::modules::paths::{layout, DirEntry, EntryKind, ProjectPath};
 
 /// What the disk looks like for one path (hash computed already).
 enum Disk {
@@ -239,7 +239,7 @@ impl ProjectState {
             Decision::Remove => {
                 let changed = self.take_entry(path);
                 Self::dirty_event(changed, ev);
-                if let Some(folder) = path.to_canvas_folder() {
+                if let Some(folder) = layout::canvas_folder(path) {
                     self.canvases.remove(&folder);
                 }
                 self.tree_remove_subtree(path);
@@ -334,7 +334,7 @@ impl ProjectState {
         }
 
         // Rebuild the tree from the scan, keeping what exists only in memory.
-        let old = self.tree();
+        let old = self.tree_all();
         let mut new_tree: BTreeMap<ProjectPath, DirEntry> =
             scan.into_iter().map(|d| (d.path.clone(), d)).collect();
         let unsaved: Vec<ProjectPath> = self
@@ -415,7 +415,7 @@ impl ProjectState {
                 } else {
                     let changed = self.take_entry(path);
                     Self::dirty_event(changed, &mut ev);
-                    if let Some(folder) = path.to_canvas_folder() {
+                    if let Some(folder) = layout::canvas_folder(path) {
                         self.canvases.remove(&folder);
                     }
                     self.tree_remove_subtree(path);

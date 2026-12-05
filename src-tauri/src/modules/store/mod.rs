@@ -13,5 +13,5 @@ pub use conflict::{decide, Decision, DiskState, FileState};
 pub use events::{DomainEvent, ExternalKind};
 pub use state::{
     is_loadable_path, load_populated, DirtySummary, FileEntrySnapshot, PopulatedEntry,
-    ProjectState, ReconcileReport, Resolution, MAX_LOAD_BYTES, PROJECT_FILES,
+    ProjectState, ReconcileReport, Resolution, MAX_LOAD_BYTES,
 };

@@ -3,7 +3,7 @@ import { FileText, GitCommit, Search, Settings as SettingsIcon, Moon } from "luc
 import { useProjectStore, useUiConfigStore, useVersionsStore } from "@/state";
 import { useFileOps, useOpenFile } from "@/hooks";
 import { Kbd } from "@/shared/ui/misc";
-import { basename, dirname, isHidden, isMarkdown, isProjectMetadataPath } from "@/lib/paths";
+import { basename, dirname, isHidden, isMarkdown } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 
 type Hit = { key: string; icon: typeof FileText; title: string; sub?: string; run: () => void };
@@ -31,7 +31,7 @@ export function SearchPalette({ onOpenSettings }: { onOpenSettings: () => void }
     const ql = q.trim().toLowerCase();
     if (!ql) return [];
     const files: Hit[] = tree
-      .filter((e) => e.kind === "File" && !isHidden(e.path) && !isProjectMetadataPath(e.path) && e.path.toLowerCase().includes(ql))
+      .filter((e) => e.kind === "File" && !isHidden(e.path) && e.path.toLowerCase().includes(ql))
       .slice(0, 6)
       .map((e) => ({ key: "f" + e.path, icon: FileText, title: basename(e.path), sub: dirname(e.path), run: () => { if (isMarkdown(e.path)) void openFile(e.path); else void ops.revealOnDisk(e.path); } }));
     const commits: Hit[] = log

@@ -179,7 +179,7 @@ impl ExportOptionsDto {
     /// Converts to the domain type.
     pub fn into_options(self, format: ExportFormat) -> MosaicResult<ExportOptions> {
         let source = match self.source {
-            ExportSourceDto::Folder { folder } => ExportSource::Folder(file_arg(&folder)?),
+            ExportSourceDto::Folder { folder } => ExportSource::Folder(path_arg(&folder)?),
             ExportSourceDto::ExplicitOrder { paths } => ExportSource::ExplicitOrder(
                 paths
                     .iter()

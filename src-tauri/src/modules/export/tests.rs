@@ -6,7 +6,7 @@ use super::markdown::{parse_heading, render as md_render, slugify};
 use super::*;
 use crate::modules::canvas::{CanvasMeta, Connection, PieceLayout};
 use crate::modules::fs::{hash_bytes, Encoding};
-use crate::modules::paths::{DirEntry, EntryKind};
+use crate::modules::paths::{layout, DirEntry, EntryKind};
 use crate::modules::store::PopulatedEntry;
 
 fn p(s: &str) -> ProjectPath {
@@ -67,6 +67,15 @@ fn conn(id: u64, from: &str, to: &str) -> Connection {
     }
 }
 
+/// Store entry holding the canvas file of `folder` (empty for the root).
+fn canvas_entry(folder: &str, meta: &CanvasMeta) -> PopulatedEntry {
+    let folder = if folder.is_empty() { ProjectPath::root() } else { p(folder) };
+    let json = String::from_utf8(meta.to_json().expect("json")).expect("utf8");
+    let mut e = entry("x", &json);
+    e.path = layout::canvas_file(&folder).expect("canvas file");
+    e
+}
+
 /// Loads docs and a canvas into the store.
 fn canvas_state(
     folder: &str,
@@ -97,9 +106,9 @@ fn canvas_state(
             &format!("{folder}/{b}"),
         ));
     }
-    let json = String::from_utf8(meta.to_json().expect("json")).expect("utf8");
-    entries.push(entry(&format!("{folder}/{folder}.json"), &json));
+    entries.push(canvas_entry(folder, &meta));
     st.populate(entries).expect("populate");
+    add_directories(&st, &[folder]);
     (st, rx)
 }
 
@@ -206,36 +215,47 @@ fn reading_flow_prefers_the_longer_chain_at_a_merge() {
 }
 
 #[test]
-fn reading_flow_orders_components_by_vertical_then_horizontal_position() {
+fn reading_flow_orders_components_by_their_topmost_then_leftmost_piece() {
+    // Four independent two-piece chains. Components are ordered by the
+    // `(y, x, path)` of their first piece; each component stays contiguous.
     let (st, _rx) = canvas_state(
         "c",
         &[
-            ("same-band-right.md", 100.0, 1.0, "a"),
-            ("same-band-left.md", 0.0, 200.0, "b"),
-            ("lower-band.md", 500.0, 223.0, "c"),
-            ("next-band-left.md", -500.0, 224.0, "d"),
-            ("same-band-right-end.md", 0.0, 500.0, "e"),
-            ("same-band-left-end.md", 0.0, 500.0, "f"),
-            ("lower-band-end.md", 0.0, 500.0, "g"),
-            ("next-band-end.md", 0.0, 500.0, "h"),
+            ("right-start.md", 100.0, 1.0, "a"),
+            ("left-start.md", 0.0, 200.0, "b"),
+            ("lower-start.md", 500.0, 223.0, "c"),
+            ("last-start.md", -500.0, 224.0, "d"),
+            ("right-end.md", 0.0, 500.0, "e"),
+            ("left-end.md", 0.0, 500.0, "f"),
+            ("lower-end.md", 0.0, 500.0, "g"),
+            ("last-end.md", 0.0, 500.0, "h"),
         ],
         &[
-            (1, "same-band-right.md", "same-band-right-end.md"),
-            (2, "same-band-left.md", "same-band-left-end.md"),
-            (3, "lower-band.md", "lower-band-end.md"),
-            (4, "next-band-left.md", "next-band-end.md"),
+            (1, "right-start.md", "right-end.md"),
+            (2, "left-start.md", "left-end.md"),
+            (3, "lower-start.md", "lower-end.md"),
+            (4, "last-start.md", "last-end.md"),
         ],
     );
     let report = reading_flow(&st);
-    let ordered = names(&report.paths);
-    assert_eq!(ordered[0], "same-band-right.md");
-    assert_eq!(ordered[1], "same-band-left.md");
-    assert_eq!(ordered[2], "lower-band.md");
-    assert_eq!(ordered[3], "next-band-left.md");
+    assert_eq!(
+        names(&report.paths),
+        [
+            "right-start.md",
+            "right-end.md",
+            "left-start.md",
+            "left-end.md",
+            "lower-start.md",
+            "lower-end.md",
+            "last-start.md",
+            "last-end.md",
+        ]
+    );
 }
 
 #[test]
 fn reading_flow_uses_path_as_final_tie_breaker() {
+    // Same (y, x) for both chains: the path decides which component comes first.
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -247,7 +267,10 @@ fn reading_flow_uses_path_as_final_tie_breaker() {
         &[(1, "b-start.md", "b-end.md"), (2, "a-start.md", "a-end.md")],
     );
     let report = reading_flow(&st);
-    assert_eq!(&names(&report.paths)[..2], ["a-start.md", "b-start.md"]);
+    assert_eq!(
+        names(&report.paths),
+        ["a-start.md", "a-end.md", "b-start.md", "b-end.md"]
+    );
 }
 
 #[test]
@@ -397,17 +420,15 @@ fn directory_nodes_are_weighted_by_their_resolved_document_sequence() {
     nested.pieces.insert(p("c/section/part-b.md"), lay(0.0, 100.0));
     nested.connections.push(conn(1, "c/section/part-a.md", "c/section/part-b.md"));
 
-    let parent_json = String::from_utf8(parent.to_json().expect("parent canvas")).expect("utf8");
-    let nested_json = String::from_utf8(nested.to_json().expect("nested canvas")).expect("utf8");
     st.populate(vec![
         entry("c/section/part-a.md", "part a"),
         entry("c/section/part-b.md", "part b"),
-        entry("c/section/section.json", &nested_json),
+        canvas_entry("c/section", &nested),
         entry("c/single.md", "single"),
         entry("c/merge.md", "merge"),
-        entry("c/c.json", &parent_json),
+        canvas_entry("c", &parent),
     ]).expect("populate");
-    add_directories(&st, &["c/section"]);
+    add_directories(&st, &["c", "c/section"]);
 
     let report = reading_flow(&st);
     assert_eq!(
@@ -469,11 +490,10 @@ fn folder_graphs_resolve_independently() {
         ));
         entries.push(entry(&format!("{folder}/{first}"), "start"));
         entries.push(entry(&format!("{folder}/{second}"), "end"));
-        let json = String::from_utf8(meta.to_json().expect("canvas json")).expect("utf8");
-        let basename = folder.rsplit('/').next().expect("folder name");
-        entries.push(entry(&format!("{folder}/{basename}.json"), &json));
+        entries.push(canvas_entry(folder, &meta));
     }
     st.populate(entries).expect("populate project");
+    add_directories(&st, &["books", "books/a", "books/b"]);
 
     let (a_order, a_warnings) = resolve_order(
         &st,

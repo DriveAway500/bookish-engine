@@ -117,10 +117,6 @@ export const useStructureStore = create<StructureState>()(
         };
 
         const load = async (folder: string) => {
-          if (!folder) {
-            set({ canvas: null, canvasDirty: false, canvasLoading: false });
-            return;
-          }
           set({ canvasLoading: true });
           try {
             const meta = await canvasApi.load(folder);
@@ -168,7 +164,7 @@ export const useStructureStore = create<StructureState>()(
 
           refreshEdgeResolutions: async () => {
             const folder = get().selectedFolder;
-            if (!folder) { set({ edgeResolutions: [] }); return; }
+            if (folder === null) { set({ edgeResolutions: [] }); return; }
             const requestId = ++edgeRequestId;
             try {
               await get().flush();
@@ -190,14 +186,14 @@ export const useStructureStore = create<StructureState>()(
           },
           reloadCanvas: async () => {
             const folder = get().selectedFolder;
-            if (folder === null || folder === "") return;
+            if (folder === null) return;
             await get().flush();
             await load(folder);
           },
           recreateFromVirtualLayout: async () => {
             const folder = get().selectedFolder;
             const canvas = get().canvas;
-            if (!folder || !canvas) return;
+            if (folder === null || !canvas) return;
             try {
               const valid = withAutoLayout({ ...canvas, folder }, knownFiles);
               if (!validCanvas(valid)) throw new Error("The virtual canvas contains invalid data.");
@@ -312,7 +308,7 @@ export const useStructureStore = create<StructureState>()(
               do {
                 rerun = false;
                 const { canvas, selectedFolder, canvasDirty } = get();
-                if (!canvas || !selectedFolder || !canvasDirty) break;
+                if (!canvas || selectedFolder === null || !canvasDirty) break;
 
                 const tree = useProjectStore.getState().tree;
                 const markdownFiles = tree

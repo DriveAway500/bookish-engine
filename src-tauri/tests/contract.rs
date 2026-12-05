@@ -1,4 +1,5 @@
-//! The frontend bridge (`tests/fixtures/{types,commands}.ts`) is the contract.
+//! The frontend bridge (`src/backend/{types,commands}.ts`) is the contract; the
+//! tests read those very files, so there is no copy that can go stale.
 //! These tests fail if a Rust wire shape, enum value or command signature drifts.
 
 use std::collections::BTreeSet;
@@ -6,7 +7,9 @@ use std::path::Path;
 
 use mosaicplus_lib::modules::canvas::{diff_canvases, CanvasMeta, Connection, PieceLayout};
 use mosaicplus_lib::modules::error::{ConflictKind, MosaicError};
-use mosaicplus_lib::modules::export::{ExportReport, ExportWarning, ReadingOrderReport};
+use mosaicplus_lib::modules::export::{
+    EdgeResolution, EdgeResolutionStatus, ExportReport, ExportWarning, ReadingOrderReport,
+};
 use mosaicplus_lib::modules::git::{
     Author, BlameLine, CommitId, CommitInfo, DiffResult, FileDiff, GitStatus, PullReport,
     PushReport,
@@ -17,8 +20,8 @@ use mosaicplus_lib::modules::store::{DirtySummary, DomainEvent, ExternalKind, Re
 use serde::Serialize;
 use serde_json::Value;
 
-const TYPES_TS: &str = include_str!("fixtures/types.ts");
-const COMMANDS_TS: &str = include_str!("fixtures/commands.ts");
+const TYPES_TS: &str = include_str!("../../src/backend/types.ts");
+const COMMANDS_TS: &str = include_str!("../../src/backend/commands.ts");
 
 fn p(s: &str) -> ProjectPath {
     ProjectPath::new(s).expect("path")
@@ -231,7 +234,19 @@ fn project_and_export_shapes() {
         &ReadingOrderReport {
             paths: vec![p("a.md")],
             warnings: vec![],
-            edge_resolutions: vec![],
+            edge_resolutions: vec![EdgeResolution {
+                connection_id: 1,
+                status: EdgeResolutionStatus::Overridden,
+                reason: Some("cycle_resolution".into()),
+            }],
+        },
+    );
+    assert_shape(
+        "EdgeResolution",
+        &EdgeResolution {
+            connection_id: 1,
+            status: EdgeResolutionStatus::Respected,
+            reason: None,
         },
     );
 }
@@ -536,4 +551,26 @@ fn ts_export_options_deserialize_and_dto_shapes() {
         },
     };
     assert_shape("ProjectInfo", &ProjectInfoDto::from(info));
+}
+
+#[test]
+fn frontend_and_backend_agree_on_the_app_folder_layout() {
+    use mosaicplus_lib::modules::paths::layout;
+    const PATHS_TS: &str = include_str!("../../src/lib/paths.ts");
+
+    assert!(
+        PATHS_TS.contains(&format!("export const APP_DIR = \"{}\";", layout::APP_DIR)),
+        "APP_DIR in src/lib/paths.ts must be {}",
+        layout::APP_DIR
+    );
+    assert!(PATHS_TS.contains("export const BOOK_FILE = `${APP_DIR}/book.json`;"));
+    assert_eq!(layout::book_file().to_string(), format!("{}/book.json", layout::APP_DIR));
+
+    // `canvasFilePath` in TypeScript mirrors `layout::canvas_file` for the root and for folders.
+    assert!(PATHS_TS.contains("`${APP_DIR}/canvases/${folder}/.canvas.json`"));
+    assert!(PATHS_TS.contains("`${APP_DIR}/canvases/.canvas.json`"));
+    let root = layout::canvas_file(&ProjectPath::root()).expect("root");
+    assert_eq!(root.to_string(), ".mosaicplus/canvases/.canvas.json");
+    let nested = layout::canvas_file(&ProjectPath::new("a/b").expect("path")).expect("nested");
+    assert_eq!(nested.to_string(), ".mosaicplus/canvases/a/b/.canvas.json");
 }

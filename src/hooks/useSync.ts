@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { projectApi } from "@/backend";
-import { isDirectChild, isHidden, isMarkdown } from "@/lib/paths";
+import { canvasEntriesForFolder } from "./useSelectFolder";
 import { useBookStore, useConflictsStore, useEditorStore, useNoticesStore, useProjectStore, useStructureStore, useVersionsStore } from "@/state";
 
 export type SyncState = "synced" | "ahead" | "behind" | "diverged" | "conflict" | "no-remote";
@@ -65,10 +65,9 @@ export function useSync() {
       if (!exists) { editor.discardPaths(tab.path); return Promise.resolve(); }
       return editor.reloadFromDisk(tab.path);
     });
-    if (structure.selectedFolder !== null && structure.selectedFolder !== "" && !structure.canvasDirty) {
+    if (structure.selectedFolder !== null && !structure.canvasDirty) {
       const folder = structure.selectedFolder;
-      const files = project.tree.filter((entry) => entry.kind === "File" && isMarkdown(entry.path) && !isHidden(entry.path) && isDirectChild(entry.path, folder)).map((entry) => entry.path);
-      tasks.push(structure.selectFolder(folder, files));
+      tasks.push(structure.selectFolder(folder, canvasEntriesForFolder(project.tree, folder)));
     }
     if (!book.orderLoading) tasks.push(book.load());
     const results = await Promise.allSettled(tasks);

@@ -85,6 +85,9 @@ fn resolve_canvas_recursive(
         });
     }
 
+    if !state.is_dir(folder) {
+        return Err(MosaicError::not_found(folder.as_path()));
+    }
     let metadata = match state.load_canvas(folder) {
         Ok(meta) => Some(meta),
         Err(MosaicError::NotFound { .. }) => None,
@@ -494,11 +497,6 @@ fn resolve_component(
                 for group in groups {
                     result.extend(group.iter().cloned());
                 }
-            }
-        }
-        if let Some(groups) = insertions.get(&(base_index, base.len())) {
-            for group in groups {
-                result.extend(group.iter().cloned());
             }
         }
     }

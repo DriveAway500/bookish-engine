@@ -14,23 +14,21 @@ use super::events::DomainEvent;
 use crate::modules::canvas::CanvasMeta;
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::fs::{self, Blake3Hash, Encoding};
-use crate::modules::paths::{DirEntry, EntryKind, ProjectPath};
+use crate::modules::paths::{layout, DirEntry, EntryKind, ProjectPath};
 use crate::modules::persist::{PersistCommand, PersistError, PersistErrorKind};
 
 /// Largest file loaded into memory as editable (5 MiB).
 pub const MAX_LOAD_BYTES: u64 = 5 * 1024 * 1024;
 const WRITE_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Project-level files (at the project root) that are loaded and editable in
-/// addition to Markdown pieces and canvas metadata.
-pub const PROJECT_FILES: &[&str] = &["book.json"];
-
-/// Whether a path is loaded into the store: `.md` pieces, canvas metadata and
-/// the [`PROJECT_FILES`].
+/// Whether a path is loaded into the store: the author's `.md` pieces, plus the
+/// files the app keeps in `.mosaicplus/` (book settings and canvases).
 pub fn is_loadable_path(path: &ProjectPath) -> bool {
-    matches!(path.extension(), Some("md"))
-        || path.is_canvas_metadata()
-        || PROJECT_FILES.contains(&path.to_string_lossy().as_ref())
+    if layout::is_app_path(path) {
+        layout::is_app_data(path)
+    } else {
+        matches!(path.extension(), Some("md"))
+    }
 }
 
 /// How to settle a conflict.
@@ -312,7 +310,7 @@ impl ProjectState {
     }
 
     pub(super) fn refresh_canvas(&self, path: &ProjectPath, content: &str) {
-        if let Some(folder) = path.to_canvas_folder() {
+        if let Some(folder) = layout::canvas_folder(path) {
             match CanvasMeta::from_json(content.as_bytes(), folder.clone()) {
                 Ok(m) => {
                     self.canvases.insert(folder, m);
@@ -344,19 +342,34 @@ impl ProjectState {
         })
     }
 
-    /// Direct children of `dir`.
+    /// Direct children of `dir`, without the app's own `.mosaicplus/` folder.
     pub fn list_dir(&self, dir: &ProjectPath) -> Vec<DirEntry> {
         self.tree
             .read()
             .values()
-            .filter(|e| e.path.parent_folder().as_ref() == Some(dir))
+            .filter(|e| e.path.parent_folder().as_ref() == Some(dir) && !layout::is_app_path(&e.path))
             .cloned()
             .collect()
     }
 
-    /// The whole tree, sorted by path.
+    /// The author's tree, sorted by path. `.mosaicplus/` is not part of it.
     pub fn tree(&self) -> Vec<DirEntry> {
+        self.tree
+            .read()
+            .values()
+            .filter(|e| !layout::is_app_path(&e.path))
+            .cloned()
+            .collect()
+    }
+
+    /// Every known entry, app files included.
+    pub(super) fn tree_all(&self) -> Vec<DirEntry> {
         self.tree.read().values().cloned().collect()
+    }
+
+    /// Whether `path` is the root or a known directory.
+    pub fn is_dir(&self, path: &ProjectPath) -> bool {
+        path.is_root() || self.tree_kind(path) == Some(EntryKind::Dir)
     }
 
     /// Cached canvas of `folder`.
@@ -369,10 +382,7 @@ impl ProjectState {
         if let Some(m) = self.get_canvas(folder) {
             return Ok(m);
         }
-        let meta_path =
-            ProjectPath::canvas_metadata_for(folder).ok_or_else(|| MosaicError::InvalidPath {
-                reason: "the root is not a canvas".into(),
-            })?;
+        let meta_path = layout::canvas_file(folder)?;
         let content = self
             .read_file(&meta_path)
             .ok_or_else(|| MosaicError::not_found(meta_path.as_path()))?;
@@ -430,7 +440,7 @@ impl ProjectState {
         for p in stale {
             let changed = self.take_entry(&p);
             Self::dirty_event(changed, &mut ev);
-            if let Some(folder) = p.to_canvas_folder() {
+            if let Some(folder) = layout::canvas_folder(&p) {
                 self.canvases.remove(&folder);
             }
         }
