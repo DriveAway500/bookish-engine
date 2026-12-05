@@ -13,7 +13,6 @@ interface Props {
   selected: boolean;
   compared: boolean;
   touchesActive: boolean;
-  summary: string;
   isLast: boolean;
   onClick: (e: React.MouseEvent) => void;
   onCompare: () => void;
@@ -27,7 +26,18 @@ const copy = (text: string, label: string) => {
 };
 
 /** One row of the commit history. Merge commits are marked even while the graph stays linear. */
-export function CommitNode({ commit, isHead, selected, compared, touchesActive, summary, isLast, onClick, onCompare, onWorktree, onRestore }: Props) {
+export function CommitNode({
+  commit,
+  isHead,
+  selected,
+  compared,
+  touchesActive,
+  isLast,
+  onClick,
+  onCompare,
+  onWorktree,
+  onRestore,
+}: Props) {
   return (
     <ContextMenu>
       <ContextTrigger asChild>
@@ -35,21 +45,32 @@ export function CommitNode({ commit, isHead, selected, compared, touchesActive, 
           <span className={cn("absolute left-[28px] top-0 w-px bg-faint/50", isLast ? "h-[34px]" : "h-full")} />
           <button
             onClick={onClick}
-            className={cn("relative flex h-[76px] w-full items-start gap-4 rounded-card pl-[14px] pr-3 pt-3 text-left transition-colors duration-150", selected || compared ? "bg-soft" : "hover:bg-hover")}
+            className={cn(
+              "relative flex h-[76px] w-full items-start gap-4 rounded-card border border-transparent pl-[14px] pr-3 pt-3 text-left transition-colors duration-150",
+              selected || compared ? "border-border bg-soft" : "hover:bg-hover",
+            )}
             aria-pressed={selected}
           >
             <span className="relative mt-[22px] flex h-4 w-4 shrink-0 items-center justify-center">
-              {isHead ? <span className="h-4 w-4 rounded-full border-2 border-accent bg-bg"><span className="m-[2px] block h-2 w-2 rounded-full bg-accent" /></span> : <span className={cn("h-2 w-2 rounded-full", selected ? "bg-accent" : "bg-faint")} />}
+              {isHead ? (
+                <span className="h-4 w-4 rounded-full border-2 border-accent bg-bg">
+                  <span className="m-[2px] block h-2 w-2 rounded-full bg-accent" />
+                </span>
+              ) : (
+                <span className={cn("h-2 w-2 rounded-full", selected ? "bg-accent" : "bg-faint")} />
+              )}
               {touchesActive && <span className="absolute -left-[9px] h-1.5 w-1.5 rounded-full bg-accent" title="Modifies the open file" />}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block text-[11px] text-muted">{relativeTime(commit.timestamp)} · <span className="font-mono">{commit.short_id}</span></span>
+              <span className="block text-[11px] text-muted">
+                {relativeTime(commit.timestamp)} · <span className="font-mono">{commit.short_id}</span>
+              </span>
               <span className={cn("mt-0.5 flex items-center gap-2 text-[13px]", selected ? "font-semibold" : "font-medium")}>
                 <span className="truncate">{commit.message.split("\n")[0]}</span>
                 {isHead && <span className="shrink-0 rounded-full border border-accent/40 px-1.5 text-[10px] font-medium text-accent">HEAD</span>}
                 {commit.parents.length > 1 && <span className="shrink-0 rounded-full border border-border px-1.5 text-[10px] font-medium text-muted">Merge</span>}
               </span>
-              <span className="mt-0.5 block truncate text-[11px] text-muted">{summary}</span>
+              <span className="mt-0.5 block truncate text-[11px] text-muted">{commit.author.name}</span>
             </span>
           </button>
         </div>
