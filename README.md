@@ -115,6 +115,90 @@ A regular browser can render parts of the interface, but project operations need
 
 ## Architecture
 
+```mermaid
+flowchart TD
+	author((Author))
+
+	subgraph frontend["Frontend shell"]
+		app["Desktop app<br/>src/app/App.tsx"]
+		picker["Project picker<br/>src/hooks/useProjectPicker.ts"]
+		bridge["Typed IPC bridge<br/>src/backend/commands.ts"]
+		state["Zustand state<br/>src/state/"]
+		hooks["Application hooks<br/>src/hooks/"]
+	end
+
+	subgraph writing["Writing domains"]
+		structure["Structure canvas<br/>src/domains/structure/Canvas.tsx"]
+		pieces["Canvas pieces<br/>src/domains/structure/Piece.tsx"]
+		editor["Markdown editor<br/>src/shared/editor/EditorBody.tsx"]
+		book["Book assembly<br/>src/domains/book/Manuscript.tsx"]
+		reading["Reading order<br/>src/domains/book/ReadingOrder.tsx"]
+		versions["Versions and diffs<br/>src/domains/versions/"]
+	end
+
+	subgraph project_services["Project data"]
+		files["Markdown files and folders"]
+		canvas_meta["Canvas metadata<br/>.mosaicplus/canvases/"]
+		book_meta["Reading order<br/>.mosaicplus/book.json"]
+		markdown["Markdown rendering<br/>src/lib/markdown.tsx"]
+	end
+
+	subgraph backend["Rust backend"]
+		ipc["Tauri IPC<br/>modules/ipc/"]
+		project["Project lifecycle<br/>modules/project/app.rs"]
+		store["In-memory project store<br/>modules/store/"]
+		persist["Async persistence<br/>modules/persist/worker.rs"]
+		atomic["Atomic file writes<br/>modules/fs/atomic.rs"]
+		canvas["Canvas schema and validation<br/>modules/canvas/"]
+		git["Git operations<br/>modules/git/git2_impl.rs"]
+		export["Markdown and DOCX export<br/>modules/export/"]
+	end
+
+	local_project["Local project folder"]
+	remote[("Optional Git remote")]
+
+	author --> app
+	app -. opens projects .-> picker
+	picker --> bridge
+	author --> structure
+	author --> editor
+	author --> reading
+	author --> versions
+	structure --> pieces
+	structure <--> state
+	editor --> hooks
+	reading --> book
+	book --> markdown
+	versions --> hooks
+	hooks <--> state
+	hooks --> bridge
+	bridge --> ipc
+	ipc --> project
+	project --> store
+	project --> git
+	project --> export
+	store --> persist
+	persist --> atomic
+	atomic --> local_project
+	files --> local_project
+	canvas_meta --> canvas
+	canvas --> store
+	book_meta --> local_project
+	git --> local_project
+	git -. syncs optionally .-> remote
+
+	classDef frontend_node fill:#dbeafe,stroke:#2563eb,color:#172554
+	classDef domain_node fill:#fef3c7,stroke:#d97706,color:#78350f
+	classDef data_node fill:#dcfce7,stroke:#16a34a,color:#14532d
+	classDef backend_node fill:#ffe4e6,stroke:#e11d48,color:#881337
+	classDef actor_node fill:#e0e7ff,stroke:#4f46e5,color:#312e81
+	class app,picker,bridge,state,hooks frontend_node
+	class structure,pieces,editor,book,reading,versions domain_node
+	class files,canvas_meta,book_meta,markdown data_node
+	class ipc,project,store,persist,atomic,canvas,git,export backend_node
+	class author,local_project,remote actor_node
+```
+
 ### Frontend
 
 - React 18 and TypeScript
