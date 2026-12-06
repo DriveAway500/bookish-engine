@@ -156,7 +156,7 @@ pub(super) fn render(docs: &[(ProjectPath, String)], include_toc: bool, number: 
     for (_, c) in &docs {
         body_parts.push(c.trim_end_matches('\n').to_string());
     }
-    let body = body_parts.join("\n\n---\n\n");
+    let body = body_parts.join("\n");
 
     let mut out = String::new();
     if include_toc {
