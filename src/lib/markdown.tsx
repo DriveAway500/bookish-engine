@@ -1,50 +1,81 @@
-import { Fragment, type ReactNode } from "react";
+import { memo, type ReactNode } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
+import remarkGfm from "remark-gfm";
 
-/** Minimal, safe inline renderer: **bold**, *italic*, `code`. Returns React nodes (no HTML injection). */
-export function renderInline(text: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const re = /(\*\*[^*]+\*\*|\*[^*]+\*|_[^_]+_|`[^`]+`)/g;
-  let last = 0, i = 0, m: RegExpExecArray | null;
-  while ((m = re.exec(text))) {
-    if (m.index > last) nodes.push(text.slice(last, m.index));
-    const t = m[0];
-    if (t.startsWith("**")) nodes.push(<strong key={i++}>{t.slice(2, -2)}</strong>);
-    else if (t.startsWith("`")) nodes.push(<code key={i++} className="rounded bg-field px-1 font-mono text-[0.85em]">{t.slice(1, -1)}</code>);
-    else nodes.push(<em key={i++}>{t.slice(1, -1)}</em>);
-    last = m.index + t.length;
-  }
-  if (last < text.length) nodes.push(text.slice(last));
-  return nodes;
-}
+const remarkPlugins = [remarkGfm];
 
-export type Block =
-  | { kind: "h"; level: number; text: string }
-  | { kind: "p"; text: string }
-  | { kind: "quote"; text: string };
+type Props = { source: string; skipFirstH1?: boolean; className?: string };
 
-export function parseBlocks(md: string): Block[] {
-  return md.split(/\n{2,}/).map((chunk) => chunk.trim()).filter(Boolean).map((chunk): Block => {
-    const h = chunk.match(/^(#{1,6})\s+(.*)$/);
-    if (h) return { kind: "h", level: h[1].length, text: h[2] };
-    if (chunk.startsWith(">")) return { kind: "quote", text: chunk.replace(/^>\s?/gm, "") };
-    return { kind: "p", text: chunk.replace(/\n/g, " ") };
-  });
-}
+function MarkdownImpl({ source, skipFirstH1 = false, className }: Props) {
+  // Recriado a cada render, então o contador do primeiro H1 sempre começa do zero.
+  let h1Skipped = !skipFirstH1;
 
-export function Markdown({ source, skipFirstH1 = false, className }: { source: string; skipFirstH1?: boolean; className?: string }) {
-  const blocks = parseBlocks(source);
-  let skipped = !skipFirstH1;
+  const components: Components = {
+    h1: ({ children }) => {
+      if (!h1Skipped) { h1Skipped = true; return null; }
+      return <h1 className="mb-3 mt-5 font-serif text-[26px] font-medium">{children}</h1>;
+    },
+    h2: ({ children }) => <h2 className="mb-3 mt-5 font-serif text-[22px] font-medium">{children}</h2>,
+    h3: ({ children }) => <h3 className="mb-3 mt-5 font-serif text-[18px] font-medium">{children}</h3>,
+    h4: ({ children }) => <h4 className="mb-3 mt-5 font-serif text-base font-medium">{children}</h4>,
+    h5: ({ children }) => <h5 className="mb-3 mt-5 font-serif text-sm font-medium">{children}</h5>,
+    h6: ({ children }) => <h6 className="mb-3 mt-5 font-serif text-sm font-medium">{children}</h6>,
+
+    p: ({ children }) => <p className="my-3">{children}</p>,
+
+    a: ({ href, children }) => (
+      <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent underline underline-offset-2">
+        {children}
+      </a>
+    ),
+
+    blockquote: ({ children }) => (
+      <blockquote className="my-4 border-l-2 border-border pl-4 italic text-muted">{children}</blockquote>
+    ),
+
+    ul: ({ children, className: c }) => (
+      <ul className={c?.includes("contains-task-list") ? "my-3 space-y-1" : "my-3 list-disc space-y-1 pl-6"}>{children}</ul>
+    ),
+    ol: ({ children }) => <ol className="my-3 list-decimal space-y-1 pl-6">{children}</ol>,
+    li: ({ children, className: c }) => (
+      <li className={c?.includes("task-list-item") ? "list-none [&>input]:mr-2" : undefined}>{children}</li>
+    ),
+
+    hr: () => <hr className="my-6 border-border" />,
+
+    pre: ({ children }) => (
+      <pre className="my-4 overflow-x-auto rounded-card bg-field p-3 font-mono text-[0.85em] leading-[1.6] [&_code]:bg-transparent [&_code]:p-0">
+        {children}
+      </pre>
+    ),
+    code: ({ children, className: c }) => (
+      <code className={`rounded bg-field px-1 font-mono text-[0.85em] ${c ?? ""}`}>{children}</code>
+    ),
+
+    table: ({ children }) => (
+      <div className="my-4 overflow-x-auto">
+        <table className="w-full border-collapse text-[0.95em]">{children}</table>
+      </div>
+    ),
+    th: ({ children, style }) => (
+      <th style={style} className="border border-border bg-field px-3 py-1.5 text-left font-semibold">{children}</th>
+    ),
+    td: ({ children, style }) => (
+      <td style={style} className="border border-border px-3 py-1.5">{children}</td>
+    ),
+
+    img: ({ src, alt }): ReactNode => (
+      <img src={src} alt={alt ?? ""} loading="lazy" className="my-4 max-w-full" />
+    ),
+  };
+
   return (
     <div className={className}>
-      {blocks.map((b, i) => {
-        if (b.kind === "h") {
-          if (!skipped && b.level === 1) { skipped = true; return <Fragment key={i} />; }
-          const size = ["", "text-[26px]", "text-[22px]", "text-[18px]", "text-base", "text-sm", "text-sm"][b.level];
-          return <p key={i} className={`font-serif font-medium ${size} mb-3 mt-5`}>{renderInline(b.text)}</p>;
-        }
-        if (b.kind === "quote") return <p key={i} className="italic text-muted">{renderInline(b.text)}</p>;
-        return <p key={i}>{renderInline(b.text)}</p>;
-      })}
+      <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
+        {source}
+      </ReactMarkdown>
     </div>
   );
 }
+
+export const Markdown = memo(MarkdownImpl);
