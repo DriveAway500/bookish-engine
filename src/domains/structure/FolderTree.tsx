@@ -10,17 +10,12 @@ import { Input, StatusDot } from "@/shared/ui/misc";
 import { basename, dirname, isHidden, isMarkdown, join } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 import { CANVAS_DRAG_MIME } from "./Canvas";
+import { canDropPathInto, useTreeDropHover } from "./treeDrop";
 
 interface Node { name: string; path: string; dir: boolean; children: Node[] }
 interface NameDialog { title: string; initial: string; submit: (value: string) => Promise<unknown> | unknown }
 
 const TREE_MOVE_MIME = "application/x-mosaic-tree-path";
-
-function canDropPathInto(source: string, isDirectory: boolean, folder: string) {
-  return source !== folder
-    && dirname(source) !== folder
-    && !(isDirectory && folder.startsWith(`${source}/`));
-}
 
 /** Builds a nested tree from the flat backend listing (hidden entries are not shown). */
 function buildTree(entries: DirEntryDto[]): Node[] {
@@ -62,6 +57,8 @@ export function FolderTree() {
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const [draggedNode, setDraggedNode] = useState<{ path: string; dir: boolean } | null>(null);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const canvasHover = useTreeDropHover(); // folder under a piece being dragged from the canvas
+  const activeDrop = dropTargetPath ?? canvasHover;
 
   const nodes = useMemo(() => buildTree(tree), [tree]);
   const canvasFolders = useMemo(() => {
@@ -180,10 +177,11 @@ export function FolderTree() {
     const hasChildren = node.dir && node.children.length > 0;
 
     return (
-      <li key={node.path} role="none" className={cn(node.dir && dropTargetPath === node.path && "rounded-input bg-soft/40 ring-1 ring-accent")}>
+      <li key={node.path} role="none" className={cn(node.dir && activeDrop === node.path && "rounded-input bg-soft/40 ring-1 ring-accent")}>
         <ContextMenu>
           <ContextTrigger asChild>
             <div
+              data-tree-drop={dropFolderOf(node)}
               className="group flex min-w-0 items-center rounded-input pr-1 hover:bg-hover"
               onDragOver={(event) => handleFolderDragOver(event, dropFolderOf(node))}
               onDrop={(event) => handleFolderDrop(event, dropFolderOf(node))}
@@ -298,10 +296,11 @@ export function FolderTree() {
       <ul
         role="tree"
         aria-label="Project files"
+        data-tree-drop=""
         onDragOver={(event) => handleFolderDragOver(event, "")}
         onDrop={(event) => handleFolderDrop(event, "")}
         onDragLeave={(event) => { const next = event.relatedTarget; if (!(next instanceof Element) || !event.currentTarget.contains(next)) setDropTargetPath(null); }}
-        className={cn("scroll-y min-h-0 flex-1 px-2 pb-3", dropTargetPath === "" && "rounded-input ring-1 ring-inset ring-accent")}
+        className={cn("scroll-y min-h-0 flex-1 px-2 pb-3", activeDrop === "" && "rounded-input ring-1 ring-inset ring-accent")}
       >
         <li role="none">
           <button

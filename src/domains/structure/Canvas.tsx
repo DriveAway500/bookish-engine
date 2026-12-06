@@ -10,6 +10,7 @@ import { basename, dirname, join, segments } from "@/lib/paths";
 import { Piece } from "./Piece";
 import { ConnectionArrow, ConnectionLabel } from "./Connection";
 import { CanvasNavigator } from "./CanvasNavigator";
+import { canDropPathInto, setTreeDropHover, treeFolderAt } from "./treeDrop";
 import { effectiveRect, MAX_Z, MIN_Z, sidePoint, type Rect, type Side } from "./geometry";
 
 export const CANVAS_DRAG_MIME = "application/x-mosaic-path";
@@ -190,12 +191,43 @@ export function Canvas() {
     const id = String(e.active.id);
     if (!selection.includes(id)) useStructureStore.getState().setSelection([id]);
   };
-  const onDragMove = (e: DragMoveEvent) => setLive({ path: String(e.active.id), dx: e.delta.x / view.zoom, dy: e.delta.y / view.zoom });
+  /** Screen position of the pointer for a dnd-kit event (start position + accumulated delta). */
+  const pointerOf = (e: DragMoveEvent | DragEndEvent) => {
+    const start = e.activatorEvent as Partial<PointerEvent>;
+    return typeof start.clientX === "number" && typeof start.clientY === "number"
+      ? { x: start.clientX + e.delta.x, y: start.clientY + e.delta.y }
+      : null;
+  };
+  const dragGroup = (id: string) => (selection.includes(id) ? selection : [id]);
+  const movable = (paths: string[], dest: string) => paths.filter((p) => canDropPathInto(p, entryKinds.get(p) === "Dir", dest));
+  /** Pieces dropped on a tree folder are moved into that folder (and leave this canvas). */
+  const moveToFolder = async (paths: string[], dest: string) => {
+    for (const p of movable(paths, dest)) {
+      try { await ops.move(p, join(dest, basename(p))); } catch { break; } // ops.move reports its own errors
+    }
+  };
+  const onDragMove = (e: DragMoveEvent) => {
+    setLive({ path: String(e.active.id), dx: e.delta.x / view.zoom, dy: e.delta.y / view.zoom });
+    const p = pointerOf(e);
+    const dest = p ? treeFolderAt(p.x, p.y) : null;
+    setTreeDropHover(dest !== null && movable(dragGroup(String(e.active.id)), dest).length > 0 ? dest : null);
+  };
   const onDragEnd = (e: DragEndEvent) => {
     const id = String(e.active.id);
     const dx = e.delta.x / view.zoom, dy = e.delta.y / view.zoom;
     const group = selection.includes(id) ? selection : [id];
     const s = useStructureStore.getState();
+    const point = pointerOf(e);
+    const dest = point ? treeFolderAt(point.x, point.y) : null;
+    setTreeDropHover(null);
+    if (dest !== null) {
+      // released over the folder tree: move instead of repositioning (the piece snaps back if the move is not allowed)
+      setLive(null);
+      justDragged.current = true;
+      setTimeout(() => { justDragged.current = false; }, 60);
+      void moveToFolder(group, dest);
+      return;
+    }
     for (const p of group) {
       const l = s.canvas?.pieces[p];
       if (!l) continue;
@@ -390,7 +422,7 @@ export function Canvas() {
               })()}
             </svg>
 
-            <DndContext sensors={sensors} onDragStart={onDragStart} onDragMove={onDragMove} onDragEnd={onDragEnd} onDragCancel={() => setLive(null)}>
+            <DndContext sensors={sensors} onDragStart={onDragStart} onDragMove={onDragMove} onDragEnd={onDragEnd} onDragCancel={() => { setLive(null); setTreeDropHover(null); }}>
               {pieces.map(([path, layout]) => (
                 <Piece
                   key={path}
