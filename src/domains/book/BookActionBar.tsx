@@ -1,4 +1,4 @@
-import { BookOpen, Download } from "lucide-react";
+import { Download } from "lucide-react";
 import { useBookStore, type ExportFormat } from "@/state";
 import { Button } from "@/shared/ui/button";
 import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/shared/ui/menu";
@@ -18,7 +18,6 @@ export function BookActionBar({
   sourceFolder: string | null;
   onSourceChange: (folder: string | null) => void;
 }) {
-  const readingView = useBookStore((s) => s.readingView);
   const empty = useBookStore((s) => s.readingOrder.length === 0 || s.orderLoading);
   return (
     <div className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-bg px-5">
@@ -42,7 +41,6 @@ export function BookActionBar({
             <MenuItem onSelect={() => onExport("docx")}>Word document (DOCX)…</MenuItem>
           </MenuContent>
         </Menu>
-        <Button disabled={empty || sourceFolder === null} variant={readingView ? "primary" : "secondary"} aria-pressed={readingView} onClick={() => useBookStore.getState().toggleReadingView()}><BookOpen size={14} /> Preview</Button>
       </div>
     </div>
   );

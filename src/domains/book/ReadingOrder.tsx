@@ -14,7 +14,6 @@ export function ReadingOrder() {
     <aside className="flex h-full min-w-0 flex-col bg-bg" aria-label="Reading order">
       <div className="flex h-12 shrink-0 items-center justify-between px-4">
         <h2 className="text-[13px] font-semibold">Reading order</h2>
-        <span className="text-[11px] text-muted">From canvas graph</span>
       </div>
       <div className="scroll-y min-h-0 flex-1 px-2.5 pb-3">
         {warnings.length > 0 && (

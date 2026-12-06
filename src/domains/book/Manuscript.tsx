@@ -1,122 +1,29 @@
 import { useMemo } from "react";
-import { ArrowUpRight, Eye } from "lucide-react";
-import { useBookStore, useEditorStore, useProjectStore } from "@/state";
-import { useOpenFile } from "@/hooks";
-import { EmptyState, Eyebrow } from "@/shared/ui/misc";
-import { Markdown, parseBlocks } from "@/lib/markdown";
-import { basename } from "@/lib/paths";
-import { cn } from "@/lib/utils";
-
-const isFront = (p: string) => /(^|\/)front-matter\//.test(p);
+import { useBookStore } from "@/state";
+import { EmptyState } from "@/shared/ui/misc";
+import { Markdown } from "@/lib/markdown";
 
 export function Manuscript() {
   const order = useBookStore((s) => s.readingOrder);
   const docs = useBookStore((s) => s.docs);
-  const numberChapters = useBookStore((s) => s.numberChapters);
-  const includeToc = useBookStore((s) => s.includeToc);
-  const readingView = useBookStore((s) => s.readingView);
-  const origins = useBookStore((s) => s.originLabels);
-  const projectName = useProjectStore((s) => s.info?.name ?? "Untitled");
-  const author = useProjectStore((s) => s.author?.name);
-  const activePath = useEditorStore((s) => s.tabs.find((t) => t.id === s.activeTabId)?.path ?? null);
-  const openFile = useOpenFile();
 
-  const model = useMemo(() => {
-    const titleIndex = order.findIndex((path) => isFront(path) && basename(path) === "title.md");
-    const dedicationIndex = order.findIndex((path) => isFront(path) && basename(path) === "dedication.md");
-    const titlePath = titleIndex >= 0 ? order[titleIndex] : null;
-    const dedicationPath = dedicationIndex >= 0 ? order[dedicationIndex] : null;
-    const titleText = titlePath && docs[titlePath] ? docs[titlePath].title : projectName;
-    const dedText = dedicationPath && docs[dedicationPath]
-      ? parseBlocks(docs[dedicationPath].text).find((block) => block.kind !== "h")?.text
-      : undefined;
-    let n = 0;
-    const sections = order.map((p, i) => ({ p, i }))
-      .filter(({ i }) => i !== titleIndex && i !== dedicationIndex)
-      .map(({ p, i }) => {
-      const numbered = !/^interlude/i.test(basename(p)) && !isFront(p);
-      if (numbered) n += 1;
-      return { path: p, index: i + 1, num: numbered ? n : null };
-    });
-    return { titleText, dedText, sections };
-  }, [order, docs, projectName]);
+  // Treat every occurrence in reading order as part of one continuous Markdown file.
+  // Only trim boundary newlines; leading spaces inside content can be meaningful Markdown.
+  const source = useMemo(() => order
+    .map((path) => docs[path]?.text ?? "")
+    .filter((text) => text.trim().length > 0)
+    .map((text) => text.replace(/^(?:\r?\n)+|(?:\r?\n)+$/g, ""))
+    .join("\n\n"), [order, docs]);
 
   if (order.length === 0) {
-    return (
-      <>
-        <EmptyState title="Select a canvas graph with Markdown pieces" />
-      </>
-    );
+    return <EmptyState title="Select a canvas graph with Markdown pieces" />;
   }
-
-  const labelOf = (path: string, num: number | null) => (numberChapters && num ? `${num}. ` : "") + (docs[path]?.title ?? basename(path));
-  const half = Math.ceil(model.sections.length / 2);
 
   return (
     <div className="flex h-full min-w-0 flex-col bg-bg">
-      <div className="flex h-10 shrink-0 items-center justify-between px-6">
-        <Eyebrow>Manuscript</Eyebrow>
-        <button onClick={() => useBookStore.getState().toggleOriginLabels()} className="flex items-center gap-1.5 text-[11px] text-muted hover:text-fg" aria-pressed={origins}>
-          <Eye size={12} /> {readingView ? "Reading view" : "Annotated view"} · Origins {origins && !readingView ? "visible" : "hidden"}
-        </button>
-      </div>
-      <div className="scroll-y min-h-0 flex-1 px-6 pb-10">
-        <article className="mx-auto max-w-[640px] border border-border bg-card px-8 py-9 font-serif text-fg">
-          <header className="text-center">
-            <h1 className="text-[36px] font-medium leading-tight">{model.titleText}</h1>
-            {author && <p className="mt-2 font-sans text-[11px] uppercase tracking-[0.2em] text-muted">{author}</p>}
-            {model.dedText && <p className="mt-3 text-[13px] italic text-muted">{model.dedText}</p>}
-          </header>
-
-          {includeToc && (
-            <nav className="mt-6 border-y border-border py-4" aria-label="Contents">
-              <p className="mb-2 font-sans text-[10px] uppercase tracking-[0.14em] text-muted">Contents</p>
-              <ol className="grid grid-cols-2 gap-x-8 gap-y-1.5 text-[12.5px]">
-                {model.sections.map((s, i) => (
-                  <li key={`${s.path}:${s.index}`} style={{ order: i < half ? i * 2 : (i - half) * 2 + 1 }}>
-                    <button onClick={() => document.getElementById(`ms-${s.index}`)?.scrollIntoView({ behavior: "smooth", block: "start" })} className="flex w-full gap-3 text-left hover:text-accent">
-                      <span className="w-4 shrink-0 font-sans text-[10px] text-faint">{s.num ? String(s.num).padStart(2, "0") : "—"}</span>
-                      <span className="truncate">{docs[s.path]?.title ?? basename(s.path)}</span>
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            </nav>
-          )}
-
-          <div className="mt-6 space-y-8">
-            {model.sections.map((s) => {
-              const active = activePath === s.path;
-              return (
-                <section key={`${s.path}:${s.index}`} id={`ms-${s.index}`}>
-                  <div
-                    onClick={() => void openFile(s.path)}
-                    role="button"
-                    tabIndex={0}
-                    onKeyDown={(e) => e.key === "Enter" && void openFile(s.path)}
-                    className={cn("-mx-4 cursor-pointer border-l-2 px-4 py-3 transition-colors duration-150", active ? "border-accent bg-soft" : "border-transparent hover:bg-hover")}
-                  >
-                    {origins && !readingView && (
-                      <p className="mb-2 flex items-center gap-2 font-sans text-[10px] text-muted">
-                        <span className="font-mono text-faint">{String(s.index).padStart(2, "0")}</span>
-                        <span>{s.path}</span>
-                        <span className="text-faint">· {docs[s.path]?.words ?? 0} words</span>
-                      </p>
-                    )}
-                    <h2 className="mb-3 text-[24px] font-medium">{labelOf(s.path, s.num)}</h2>
-                    <Markdown source={docs[s.path]?.text ?? ""} skipFirstH1 className="prose-ms text-[14px] leading-[1.75]" />
-                  </div>
-                  {!readingView && origins && (
-                    <div className="mt-3 flex items-center gap-3 font-sans text-[10px] text-faint">
-                      <span className="h-px flex-1 bg-border" />
-                      <button onClick={() => void openFile(s.path)} className="flex items-center gap-1 hover:text-fg">end of {s.path} <ArrowUpRight size={10} /></button>
-                      <span className="h-px flex-1 bg-border" />
-                    </div>
-                  )}
-                </section>
-              );
-            })}
-          </div>
+      <div className="scroll-y min-h-0 flex-1 px-6 py-8">
+        <article className="mx-auto min-h-full max-w-[760px] border border-border bg-card px-8 py-9 font-serif text-fg">
+          <Markdown source={source} className="prose-ms text-[14px] leading-[1.75]" />
         </article>
       </div>
     </div>
