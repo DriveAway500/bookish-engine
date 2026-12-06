@@ -6,7 +6,7 @@ import { useCanvasActions, useFileOps, useOpenFile, useSelectFolder, useUnversio
 import { Button } from "@/shared/ui/button";
 import { EmptyState, Spinner } from "@/shared/ui/misc";
 import { clamp } from "@/lib/utils";
-import { segments } from "@/lib/paths";
+import { basename, dirname, join, segments } from "@/lib/paths";
 import { Piece } from "./Piece";
 import { ConnectionArrow, ConnectionLabel } from "./Connection";
 import { CanvasNavigator } from "./CanvasNavigator";
@@ -38,6 +38,9 @@ export function Canvas() {
   const [panning, setPanning] = useState(false);
   const [linking, setLinking] = useState<{ from: string; side: Side; x: number; y: number; target: string | null } | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [dropActive, setDropActive] = useState(false);
+  const emptySurface = useRef<HTMLDivElement>(null);
+  const dropping = useRef(false);
   const justDragged = useRef(false);
   const viewRef = useRef(view);
   viewRef.current = view;
@@ -126,7 +129,7 @@ export function Canvas() {
   }, [menu]);
 
   const toWorld = (cx: number, cy: number) => {
-    const rect = surface.current?.getBoundingClientRect();
+    const rect = (surface.current ?? emptySurface.current)?.getBoundingClientRect();
     const left = rect?.left ?? 0;
     const top = rect?.top ?? 0;
     return { x: (cx - left - view.x) / view.zoom, y: (cy - top - view.y) / view.zoom };
@@ -193,7 +196,12 @@ export function Canvas() {
     const dx = e.delta.x / view.zoom, dy = e.delta.y / view.zoom;
     const group = selection.includes(id) ? selection : [id];
     const s = useStructureStore.getState();
-    for (const p of group) { const l = s.canvas?.pieces[p]; if (l) s.updatePiece(p, { x: Math.round(l.x + dx), y: Math.round(l.y + dy) }); }
+    for (const p of group) {
+      const l = s.canvas?.pieces[p];
+      if (!l) continue;
+      const nx = Math.round(l.x + dx), ny = Math.round(l.y + dy);
+      if (nx !== l.x || ny !== l.y) s.updatePiece(p, { x: nx, y: ny });
+    }
     setLive(null);
     justDragged.current = true;
     setTimeout(() => { justDragged.current = false; }, 60);
@@ -261,6 +269,53 @@ export function Canvas() {
     setLinking(state(e.clientX, e.clientY));
   };
 
+  /**
+   * Something dragged from the tree was dropped on this canvas. If it lives in another folder it is
+   * moved into this canvas's folder first, then placed where it was dropped.
+   */
+  const placeFromTree = async (path: string, position: { x: number; y: number }) => {
+    if (folder === null || dropping.current) return;
+    dropping.current = true;
+    try {
+      let target = path;
+      if (dirname(path) !== folder) {
+        const isDir = entryKinds.get(path) === "Dir";
+        // never move a folder into itself or into one of its own descendants
+        if (path === folder || (isDir && folder.startsWith(`${path}/`))) return;
+        target = join(folder, basename(path));
+        try { await ops.move(path, target); } catch { return; } // ops.move reports its own errors
+      }
+      const store = useStructureStore.getState();
+      if (store.canvas?.pieces[target]) store.updatePiece(target, position); // the move already created the piece
+      else await addExistingPiece(target, position);
+    } finally {
+      dropping.current = false;
+    }
+  };
+
+  // shared by the populated canvas and the empty-state placeholder
+  const dropProps = {
+    onDragOver: (event: React.DragEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-canvas-ui]")) return;
+      if (!event.dataTransfer.types.includes(CANVAS_DRAG_MIME)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      setDropActive(true);
+    },
+    onDragLeave: (event: React.DragEvent) => {
+      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropActive(false);
+    },
+    onDrop: (event: React.DragEvent) => {
+      setDropActive(false);
+      if (event.target instanceof Element && event.target.closest("[data-canvas-ui]")) return;
+      const path = event.dataTransfer.getData(CANVAS_DRAG_MIME);
+      if (!path) return;
+      event.preventDefault();
+      const world = toWorld(event.clientX, event.clientY);
+      void placeFromTree(path, { x: Math.round(world.x - 130), y: Math.round(world.y - 19) });
+    },
+  };
+
   if (folder === null) return <EmptyState title="Select a folder to view its canvas" className="canvas-dots" />;
 
   const crumbs = segments(folder);
@@ -293,31 +348,19 @@ export function Canvas() {
       {!canvas ? (
         <div className="canvas-dots relative flex-1">{loading ? <div className="flex h-full items-center justify-center"><Spinner /></div> : <EmptyState title="Could not load this canvas" action={<Button variant="primary" onClick={() => void useStructureStore.getState().reloadCanvas()}>Retry</Button>} />}</div>
       ) : pieces.length === 0 ? (
-        <div className="canvas-dots flex flex-1 flex-col items-center justify-center gap-2">
+        <div ref={emptySurface} {...dropProps} className={`canvas-dots flex flex-1 flex-col items-center justify-center gap-2 ${dropActive ? "ring-2 ring-inset ring-accent" : ""}`}>
           <EmptyState title="Nothing on this canvas yet" action={<Button variant="primary" onClick={() => void ops.newFile(folder)}>+ New file</Button>} />
-          <p className="text-xs text-muted">Drag Markdown files or non-empty directories from the tree to add them to this canvas.</p>
+          <p className="text-xs text-muted">Drag Markdown files or non-empty directories from the tree to move them into this folder and add them here.</p>
         </div>
       ) : (
         <div
           ref={surface}
-          className="canvas-dots relative flex-1 overflow-hidden"
+          className={`canvas-dots relative flex-1 overflow-hidden ${dropActive ? "ring-2 ring-inset ring-accent" : ""}`}
           style={{ backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`, backgroundPosition: `${view.x}px ${view.y}px`, cursor: panning ? "grabbing" : linking ? "crosshair" : "default" }}
           onPointerDown={onBgPointerDown}
           onContextMenu={(e) => { if (!(e.target instanceof Element) || !e.target.closest("[data-piece],[data-label],[data-connection]")) e.preventDefault(); }}
           onDoubleClick={(e) => { if (!(e.target instanceof Element) || !e.target.closest("[data-piece],[data-label],[data-canvas-ui],[data-connection]")) { setMenu(null); void createPieceAt(toWorld(e.clientX, e.clientY)); } }}
-          onDragOver={(event) => {
-            if (event.target instanceof Element && event.target.closest("[data-canvas-ui]")) return;
-            if (event.dataTransfer.types.includes(CANVAS_DRAG_MIME)) event.preventDefault();
-          }}
-          onDrop={(event) => {
-            if (event.target instanceof Element && event.target.closest("[data-canvas-ui]")) return;
-            const path = event.dataTransfer.getData(CANVAS_DRAG_MIME);
-            if (path) {
-              event.preventDefault();
-              const world = toWorld(event.clientX, event.clientY);
-              void addExistingPiece(path, { x: Math.round(world.x - 130), y: Math.round(world.y - 19) });
-            }
-          }}
+          {...dropProps}
         >
           <div className="absolute left-0 top-0 origin-top-left" style={{ transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})` }}>
             <svg className="pointer-events-none absolute left-0 top-0 overflow-visible" width="1" height="1" role="group" aria-label="Canvas connections">

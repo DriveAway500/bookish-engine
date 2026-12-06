@@ -65,13 +65,14 @@ export function FolderTree() {
 
   const nodes = useMemo(() => buildTree(tree), [tree]);
   const canvasFolders = useMemo(() => {
-    const markdownFiles = tree
-      .filter((entry) => entry.kind === "File" && isMarkdown(entry.path) && !isHidden(entry.path))
-      .map((entry) => entry.path);
+    const withMarkdown = new Set<string>();
+    for (const entry of tree) {
+      if (entry.kind !== "File" || !isMarkdown(entry.path) || isHidden(entry.path)) continue;
+      for (let dir = dirname(entry.path); dir !== "" && !withMarkdown.has(dir); dir = dirname(dir)) withMarkdown.add(dir);
+    }
     return new Set(tree
-      .filter((entry) => entry.kind === "Dir" && !isHidden(entry.path))
-      .filter((directory) => markdownFiles.some((path) => path.startsWith(`${directory.path}/`)))
-      .map((directory) => directory.path));
+      .filter((entry) => entry.kind === "Dir" && !isHidden(entry.path) && withMarkdown.has(entry.path))
+      .map((entry) => entry.path));
   }, [tree]);
   const toggle = (path: string) => setCollapsed((state) => {
     const next = new Set(state);
@@ -80,8 +81,12 @@ export function FolderTree() {
   });
   const target = selectedFolder ?? "";
 
-  const handleFolderDragOver = (event: DragEvent<HTMLButtonElement>, folderPath: string) => {
+  /** Where a drop on this row lands: a folder row is its own target, a file row targets its parent folder. */
+  const dropFolderOf = (node: Node) => (node.dir ? node.path : dirname(node.path));
+
+  const handleFolderDragOver = (event: DragEvent<HTMLElement>, folderPath: string) => {
     if (!event.dataTransfer.types.includes(TREE_MOVE_MIME) || !draggedNode) return;
+    event.stopPropagation(); // the innermost zone wins; otherwise the drop would bubble up to an ancestor folder
     if (!canDropPathInto(draggedNode.path, draggedNode.dir, folderPath)) {
       setDropTargetPath((current) => current === folderPath ? null : current);
       return;
@@ -91,8 +96,9 @@ export function FolderTree() {
     setDropTargetPath(folderPath);
   };
 
-  const handleFolderDrop = (event: DragEvent<HTMLButtonElement>, folderPath: string) => {
+  const handleFolderDrop = (event: DragEvent<HTMLElement>, folderPath: string) => {
     if (!event.dataTransfer.types.includes(TREE_MOVE_MIME)) return;
+    event.stopPropagation();
     event.preventDefault();
     setDropTargetPath(null);
     const sourcePath = event.dataTransfer.getData(TREE_MOVE_MIME);
@@ -174,14 +180,18 @@ export function FolderTree() {
     const hasChildren = node.dir && node.children.length > 0;
 
     return (
-      <li key={node.path} role="none">
+      <li key={node.path} role="none" className={cn(node.dir && dropTargetPath === node.path && "rounded-input bg-soft/40 ring-1 ring-accent")}>
         <ContextMenu>
           <ContextTrigger asChild>
-            <div className="group flex min-w-0 items-center rounded-input pr-1 hover:bg-hover">
+            <div
+              className="group flex min-w-0 items-center rounded-input pr-1 hover:bg-hover"
+              onDragOver={(event) => handleFolderDragOver(event, dropFolderOf(node))}
+              onDrop={(event) => handleFolderDrop(event, dropFolderOf(node))}
+            >
               {hasChildren ? (
                 <button
                   type="button"
-                  tabIndex={0}
+                  tabIndex={-1}
                   aria-label={open ? `Collapse ${node.name}` : `Expand ${node.name}`}
                   aria-expanded={open}
                   onFocus={() => setFocusedPath(node.path)}
@@ -209,8 +219,6 @@ export function FolderTree() {
                   event.dataTransfer.effectAllowed = canAddToCanvas ? "copyMove" : "move";
                 }}
                 onDragEnd={() => { setDraggedNode(null); setDropTargetPath(null); }}
-                onDragOver={(event) => { if (node.dir) handleFolderDragOver(event, node.path); }}
-                onDrop={(event) => { if (node.dir) handleFolderDrop(event, node.path); }}
                 onClick={() => {
                   if (node.dir) {
                     void selectFolder(node.path);
@@ -219,12 +227,11 @@ export function FolderTree() {
                   else void ops.revealOnDisk(node.path);
                 }}
                 onKeyDown={(event) => handleTreeKeyDown(event, node)}
-                title={canAddToCanvas ? `Add ${node.name} to the canvas` : `${node.path} · Reveal on disk`}
+                title={canAddToCanvas ? `Drag to a canvas to add ${node.name}` : node.dir ? node.path : `${node.path} · Reveal on disk`}
                 style={{ paddingLeft: 4 + depth * 18 }}
                 className={cn(
                   "flex h-[27px] min-w-0 flex-1 items-center gap-2 rounded-input pr-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
                   isSelected || isActive ? "bg-soft font-semibold text-accent" : "text-fg",
-                  dropTargetPath === node.path && "ring-1 ring-accent",
                 )}
               >
                 {node.dir
@@ -288,7 +295,14 @@ export function FolderTree() {
           </MenuContent>
         </Menu>
       </div>
-      <ul role="tree" aria-label="Project files" className="scroll-y min-h-0 flex-1 px-2 pb-3">
+      <ul
+        role="tree"
+        aria-label="Project files"
+        onDragOver={(event) => handleFolderDragOver(event, "")}
+        onDrop={(event) => handleFolderDrop(event, "")}
+        onDragLeave={(event) => { const next = event.relatedTarget; if (!(next instanceof Element) || !event.currentTarget.contains(next)) setDropTargetPath(null); }}
+        className={cn("scroll-y min-h-0 flex-1 px-2 pb-3", dropTargetPath === "" && "rounded-input ring-1 ring-inset ring-accent")}
+      >
         <li role="none">
           <button
             type="button"
@@ -300,9 +314,7 @@ export function FolderTree() {
             onFocus={() => setFocusedPath("")}
             onClick={() => void selectFolder("")}
             onKeyDown={(event) => handleTreeKeyDown(event, null)}
-            onDragOver={(event) => handleFolderDragOver(event, "")}
-            onDrop={(event) => handleFolderDrop(event, "")}
-            className={cn("flex h-[27px] w-full items-center gap-2 rounded-input px-2 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", selectedFolder === "" ? "bg-soft font-semibold text-accent" : "text-fg hover:bg-hover", dropTargetPath === "" && "ring-1 ring-accent")}
+            className={cn("flex h-[27px] w-full items-center gap-2 rounded-input px-2 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", selectedFolder === "" ? "bg-soft font-semibold text-accent" : "text-fg hover:bg-hover")}
           >
             <FolderOpen size={14} className="shrink-0 text-muted" />
             <span>Project root</span>
