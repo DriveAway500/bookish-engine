@@ -1,18 +1,26 @@
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, LayoutGrid, MoreHorizontal, Plus } from "lucide-react";
-import type { KeyboardEvent } from "react";
+import type { DragEvent, KeyboardEvent } from "react";
 import { useEditorStore, useProjectStore, useStructureStore, type DirEntryDto } from "@/state";
 import { useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
 import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrigger, Menu, MenuContent, MenuItem, MenuTrigger } from "@/shared/ui/menu";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import { Input, StatusDot } from "@/shared/ui/misc";
-import { basename, dirname, isHidden, isMarkdown } from "@/lib/paths";
+import { basename, dirname, isHidden, isMarkdown, join } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 import { CANVAS_DRAG_MIME } from "./Canvas";
 
 interface Node { name: string; path: string; dir: boolean; children: Node[] }
 interface NameDialog { title: string; initial: string; submit: (value: string) => Promise<unknown> | unknown }
+
+const TREE_MOVE_MIME = "application/x-mosaic-tree-path";
+
+function canDropPathInto(source: string, isDirectory: boolean, folder: string) {
+  return source !== folder
+    && dirname(source) !== folder
+    && !(isDirectory && folder.startsWith(`${source}/`));
+}
 
 /** Builds a nested tree from the flat backend listing (hidden entries are not shown). */
 function buildTree(entries: DirEntryDto[]): Node[] {
@@ -52,6 +60,8 @@ export function FolderTree() {
   const [dialog, setDialog] = useState<NameDialog | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Node | null>(null);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
+  const [draggedNode, setDraggedNode] = useState<{ path: string; dir: boolean } | null>(null);
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
 
   const nodes = useMemo(() => buildTree(tree), [tree]);
   const canvasFolders = useMemo(() => {
@@ -69,6 +79,27 @@ export function FolderTree() {
     return next;
   });
   const target = selectedFolder ?? "";
+
+  const handleFolderDragOver = (event: DragEvent<HTMLButtonElement>, folderPath: string) => {
+    if (!event.dataTransfer.types.includes(TREE_MOVE_MIME) || !draggedNode) return;
+    if (!canDropPathInto(draggedNode.path, draggedNode.dir, folderPath)) {
+      setDropTargetPath((current) => current === folderPath ? null : current);
+      return;
+    }
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    setDropTargetPath(folderPath);
+  };
+
+  const handleFolderDrop = (event: DragEvent<HTMLButtonElement>, folderPath: string) => {
+    if (!event.dataTransfer.types.includes(TREE_MOVE_MIME)) return;
+    event.preventDefault();
+    setDropTargetPath(null);
+    const sourcePath = event.dataTransfer.getData(TREE_MOVE_MIME);
+    const source = tree.find((entry) => entry.path === sourcePath);
+    if (!source || !canDropPathInto(sourcePath, source.kind === "Dir", folderPath)) return;
+    void ops.move(sourcePath, join(folderPath, basename(sourcePath))).catch(() => undefined);
+  };
 
   const rename = (node: Node) => setDialog({
     title: `Rename ${node.name}`,
@@ -170,13 +201,16 @@ export function FolderTree() {
                 data-tree-path={node.path}
                 tabIndex={focusedPath !== null ? (focusedPath === node.path ? 0 : -1) : isSelected || isActive ? 0 : -1}
                 onFocus={() => setFocusedPath(node.path)}
-                draggable={canAddToCanvas}
+                draggable
                 onDragStart={(event) => {
-                  if (canAddToCanvas) {
-                    event.dataTransfer.setData(CANVAS_DRAG_MIME, node.path);
-                    event.dataTransfer.effectAllowed = "copy";
-                  }
+                  setDraggedNode(node);
+                  event.dataTransfer.setData(TREE_MOVE_MIME, node.path);
+                  if (canAddToCanvas) event.dataTransfer.setData(CANVAS_DRAG_MIME, node.path);
+                  event.dataTransfer.effectAllowed = canAddToCanvas ? "copyMove" : "move";
                 }}
+                onDragEnd={() => { setDraggedNode(null); setDropTargetPath(null); }}
+                onDragOver={(event) => { if (node.dir) handleFolderDragOver(event, node.path); }}
+                onDrop={(event) => { if (node.dir) handleFolderDrop(event, node.path); }}
                 onClick={() => {
                   if (node.dir) {
                     void selectFolder(node.path);
@@ -190,6 +224,7 @@ export function FolderTree() {
                 className={cn(
                   "flex h-[27px] min-w-0 flex-1 items-center gap-2 rounded-input pr-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
                   isSelected || isActive ? "bg-soft font-semibold text-accent" : "text-fg",
+                  dropTargetPath === node.path && "ring-1 ring-accent",
                 )}
               >
                 {node.dir
@@ -265,7 +300,9 @@ export function FolderTree() {
             onFocus={() => setFocusedPath("")}
             onClick={() => void selectFolder("")}
             onKeyDown={(event) => handleTreeKeyDown(event, null)}
-            className={cn("flex h-[27px] w-full items-center gap-2 rounded-input px-2 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", selectedFolder === "" ? "bg-soft font-semibold text-accent" : "text-fg hover:bg-hover")}
+            onDragOver={(event) => handleFolderDragOver(event, "")}
+            onDrop={(event) => handleFolderDrop(event, "")}
+            className={cn("flex h-[27px] w-full items-center gap-2 rounded-input px-2 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", selectedFolder === "" ? "bg-soft font-semibold text-accent" : "text-fg hover:bg-hover", dropTargetPath === "" && "ring-1 ring-accent")}
           >
             <FolderOpen size={14} className="shrink-0 text-muted" />
             <span>Project root</span>
