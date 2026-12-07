@@ -1,0 +1,32 @@
+{
+  "connections": [
+    {
+      "from": "Info.md",
+      "id": 1,
+      "label": "",
+      "to": "Docs"
+    }
+  ],
+  "pieces": {
+    "Docs": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 48.0,
+      "y": 96.0
+    },
+    "Info.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 360.0,
+      "y": 96.0
+    }
+  },
+  "schemaVersion": 1,
+  "viewState": {
+    "panX": 22.91666666666667,
+    "panY": 155.93750000000003,
+    "zoom": 0.7725694444444444
+  }
+}

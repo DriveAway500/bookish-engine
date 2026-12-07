@@ -1,0 +1,45 @@
+{
+  "connections": [
+    {
+      "from": "About Mosaic.md",
+      "id": 1,
+      "label": "",
+      "to": "Frontend"
+    },
+    {
+      "from": "Frontend",
+      "id": 2,
+      "label": "",
+      "to": "Backend"
+    }
+  ],
+  "pieces": {
+    "About Mosaic.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 245.0,
+      "y": 78.0
+    },
+    "Backend": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 81.0,
+      "y": 465.0
+    },
+    "Frontend": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 428.0,
+      "y": 332.0
+    }
+  },
+  "schemaVersion": 1,
+  "viewState": {
+    "panX": 11.003256198501788,
+    "panY": 132.12967209764176,
+    "zoom": 0.5011261261261262
+  }
+}

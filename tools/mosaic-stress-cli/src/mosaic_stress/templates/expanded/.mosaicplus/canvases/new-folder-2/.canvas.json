@@ -1,0 +1,32 @@
+{
+  "connections": [
+    {
+      "from": "untitled.md",
+      "id": 1,
+      "label": "",
+      "to": "untitled-1.md"
+    }
+  ],
+  "pieces": {
+    "untitled-1.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 136.0,
+      "y": 260.0
+    },
+    "untitled.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": -51.0,
+      "y": -32.0
+    }
+  },
+  "schemaVersion": 1,
+  "viewState": {
+    "panX": 57.51365518968585,
+    "panY": 149.72907447130964,
+    "zoom": 0.5897833576128503
+  }
+}

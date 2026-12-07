@@ -1,0 +1,32 @@
+{
+  "connections": [
+    {
+      "from": "new-folder",
+      "id": 1,
+      "label": "",
+      "to": "new-folder-2"
+    }
+  ],
+  "pieces": {
+    "new-folder": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 109.0,
+      "y": -178.0
+    },
+    "new-folder-2": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 136.0,
+      "y": 141.0
+    }
+  },
+  "schemaVersion": 1,
+  "viewState": {
+    "panX": -6.818181818181813,
+    "panY": 194.77272727272725,
+    "zoom": 0.7424242424242424
+  }
+}

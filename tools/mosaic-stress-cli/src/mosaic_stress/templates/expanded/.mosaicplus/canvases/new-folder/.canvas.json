@@ -1,0 +1,90 @@
+{
+  "connections": [
+    {
+      "from": "another_test.md",
+      "id": 1,
+      "label": "",
+      "to": "folder-inside-folder"
+    },
+    {
+      "from": "folder-inside-folder",
+      "id": 2,
+      "label": "",
+      "to": "untitled-2.md"
+    },
+    {
+      "from": "untitled.md",
+      "id": 5,
+      "label": "",
+      "to": "untitled-5.md"
+    },
+    {
+      "from": "untitled-5.md",
+      "id": 6,
+      "label": "",
+      "to": "untitled2.md"
+    },
+    {
+      "from": "untitled-2.md",
+      "id": 7,
+      "label": "",
+      "to": "untitled.md"
+    },
+    {
+      "from": "another_test.md",
+      "id": 8,
+      "label": "",
+      "to": "untitled.md"
+    }
+  ],
+  "pieces": {
+    "another_test.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": -148.0,
+      "y": -746.0
+    },
+    "folder-inside-folder": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 173.0,
+      "y": -400.0
+    },
+    "untitled-2.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 267.0,
+      "y": -35.0
+    },
+    "untitled-5.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 758.0,
+      "y": -18.0
+    },
+    "untitled.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 754.0,
+      "y": -311.0
+    },
+    "untitled2.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 728.0,
+      "y": 444.0
+    }
+  },
+  "schemaVersion": 1,
+  "viewState": {
+    "panX": 98.23563365201744,
+    "panY": 305.4543057966,
+    "zoom": 0.2981095146626674
+  }
+}

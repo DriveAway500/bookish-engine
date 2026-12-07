@@ -1,0 +1,32 @@
+{
+  "connections": [
+    {
+      "from": "UI Detail.md",
+      "id": 1,
+      "label": "",
+      "to": "Docs"
+    }
+  ],
+  "pieces": {
+    "Docs": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 342.0,
+      "y": -169.0
+    },
+    "UI Detail.md": {
+      "collapsed": false,
+      "h": 168.0,
+      "w": 264.0,
+      "x": 672.0,
+      "y": 96.0
+    }
+  },
+  "schemaVersion": 1,
+  "viewState": {
+    "panX": 45.08855411293584,
+    "panY": 206.50460045375593,
+    "zoom": 0.5011261261261261
+  }
+}
