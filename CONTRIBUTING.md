@@ -47,6 +47,23 @@ The following areas are particularly open to improvement:
 
 ### Developer Tooling
 
-Developer-only Python tooling is documented in `PYTHON_TOOLS.md`.
+Developer-only Python tooling is documented in `PYTHON_TOOLS.md`. The `tools/mosaic-stress-cli/` utility can generate reproducible test projects and fixtures, inspect or validate a project tree, and profile Markdown files. It requires Python 3.11 or newer and is not part of the application runtime.
+
+To install it locally, follow the instructions in [`tools/mosaic-stress-cli/README.md`](tools/mosaic-stress-cli/README.md), or run it directly from the source directory:
+
+```bash
+cd tools/mosaic-stress-cli
+./mosaic-stress --help
+```
+
+For example, generate a deterministic project in a temporary location and inspect it:
+
+```bash
+./mosaic-stress generate --profile standard --seed 42 --output /tmp/mosaic-stress-sample
+./mosaic-stress validate /tmp/mosaic-stress-sample
+./mosaic-stress profile /tmp/mosaic-stress-sample
+```
+
+Use generated projects for manual UI testing, stress testing, and reproducible bug reports. The output directory must not already exist. Keep generated data out of active user projects, and use the application's Rust and TypeScript checks as the source of truth for behavior; this CLI prepares and inspects test data rather than implementing application rules.
 
 Python is not part of the MosaicPlus runtime. It may be used for development, testing, and maintenance tasks, but must not become an alternative implementation of core application responsibilities such as project management, Git operations, canvas behavior, or document export.
