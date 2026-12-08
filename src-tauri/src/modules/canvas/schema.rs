@@ -24,6 +24,16 @@ pub struct PieceLayout {
     pub h: f64,
     /// Collapsed flag.
     pub collapsed: bool,
+    /// Excluded from every generated document (reading order, preview, export).
+    /// The node keeps its content, connections and assets; for a directory node
+    /// the whole subtree is excluded. Absent from the JSON while `false`, so
+    /// canvases written before this flag existed stay byte-identical.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ignored: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Labeled directed edge between two canvas nodes. `id` is JS-safe (< 2^53).
@@ -268,6 +278,46 @@ mod tests {
         ProjectPath::new(s).expect("path")
     }
 
+    #[test]
+    fn ignored_flag_defaults_for_old_files_and_is_omitted_while_false() {
+        // A layout written before the flag existed.
+        let old: PieceLayout =
+            serde_json::from_str(r#"{"x":1.0,"y":2.0,"w":3.0,"h":4.0,"collapsed":false}"#)
+                .expect("old layout");
+        assert!(!old.ignored);
+        // False is not written: untouched canvases stay byte-identical.
+        let json = serde_json::to_string(&old).expect("json");
+        assert!(!json.contains("ignored"), "{json}");
+        // True round-trips.
+        let ign = PieceLayout {
+            ignored: true,
+            ..old
+        };
+        let json = serde_json::to_string(&ign).expect("json");
+        assert!(json.contains(r#""ignored":true"#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<PieceLayout>(&json).expect("back"),
+            ign
+        );
+    }
+
+    #[test]
+    fn ignored_flag_survives_the_canvas_file() {
+        let mut m = sample();
+        let key = p("characters/john.md");
+        if let Some(l) = m.pieces.get_mut(&key) {
+            l.ignored = true;
+        }
+        let bytes = m.to_json().expect("json");
+        let back = CanvasMeta::from_json(&bytes, p("characters")).expect("parse");
+        assert!(back.pieces.get(&key).is_some_and(|l| l.ignored));
+        assert!(back
+            .pieces
+            .iter()
+            .filter(|(k, _)| **k != key)
+            .all(|(_, l)| !l.ignored));
+    }
+
     fn sample() -> CanvasMeta {
         let mut m = CanvasMeta::new(p("characters"));
         m.pieces.insert(
@@ -278,6 +328,7 @@ mod tests {
                 w: 320.0,
                 h: 240.0,
                 collapsed: false,
+                ignored: false,
             },
         );
         m.pieces.insert(
@@ -288,6 +339,7 @@ mod tests {
                 w: 320.0,
                 h: 240.0,
                 collapsed: true,
+                ignored: false,
             },
         );
         m.connections.push(Connection {
@@ -376,14 +428,29 @@ mod tests {
     #[test]
     fn the_root_canvas_round_trips_with_root_relative_paths() {
         let mut m = CanvasMeta::new(ProjectPath::root());
-        let lay = PieceLayout { x: 1.0, y: 2.0, w: 3.0, h: 4.0, collapsed: true };
+        let lay = PieceLayout {
+            x: 1.0,
+            y: 2.0,
+            w: 3.0,
+            h: 4.0,
+            collapsed: true,
+            ignored: false,
+        };
         m.pieces.insert(p("a.md"), lay);
         m.pieces.insert(p("notes"), lay);
-        m.connections.push(Connection { id: 7, from: p("a.md"), to: p("notes"), label: String::new() });
+        m.connections.push(Connection {
+            id: 7,
+            from: p("a.md"),
+            to: p("notes"),
+            label: String::new(),
+        });
         let json = m.to_json().expect("json");
         let text = String::from_utf8(json.clone()).expect("utf8");
         assert!(text.contains("\"a.md\"") && text.contains("\"notes\""));
-        assert_eq!(CanvasMeta::from_json(&json, ProjectPath::root()).expect("parse"), m);
+        assert_eq!(
+            CanvasMeta::from_json(&json, ProjectPath::root()).expect("parse"),
+            m
+        );
     }
 
     #[test]
@@ -393,10 +460,9 @@ mod tests {
         assert_eq!(v["folder"], "");
         let back: CanvasMeta = serde_json::from_value(v).expect("de");
         assert!(back.folder.is_root());
-        let nested: CanvasMeta = serde_json::from_value(
-            serde_json::to_value(CanvasMeta::new(p("a/b"))).expect("ser"),
-        )
-        .expect("de");
+        let nested: CanvasMeta =
+            serde_json::from_value(serde_json::to_value(CanvasMeta::new(p("a/b"))).expect("ser"))
+                .expect("de");
         assert_eq!(nested.folder, p("a/b"));
     }
 
@@ -414,6 +480,7 @@ mod tests {
                 w: 1.0,
                 h: 1.0,
                 collapsed: false,
+                ignored: false,
             },
         );
         assert!(bad.to_json().is_err());

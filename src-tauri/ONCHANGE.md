@@ -126,3 +126,22 @@ watcher behavior is written to be portable but only Linux ran); remote git over 
 * Not backward compatible by design (test versions): old `<folder>/<folder>.json` and `book.json` are ignored,
   and canvas schema v0 files are rejected instead of migrated.
 * `.mosaicplus/` is meant to be committed: canvases are versioned with the text.
+
+
+## Images, ignore flag and import (new)
+
+- `assets` (pure, depends on `error`, `paths`): image kinds and signatures, GIF → static PNG (first frame),
+  deterministic export names, and the Markdown image-reference scanner (`pulldown-cmark` offsets) used by
+  export and import. Add the module to the allowed-dependency table in `tests/architecture.rs` when it is used
+  from a new module.
+- Images are ordinary files in the canvas folder and ordinary nodes of the reading-order graph. Export and
+  reading order must treat `assets::is_image_path` files as nodes without text (they are not in `ProjectState`
+  memory; export reads them from disk, after a flush).
+- `PieceLayout.ignored` is applied in `export/order.rs` **before** nodes and edges exist; a new consumer of the
+  canvas graph must go through `resolve_order`/`resolve_reading_flow` rather than read `pieces` itself.
+- `PersistCommand::WriteNew` writes imported bytes in order with the structural commands and never overwrites.
+- Imported Markdown keeps its text byte for byte except the destination of local image references, which point
+  at the imported copy (counted in `ImportReport.rewritten_references`). Those images are added to the canvas as
+  ignored items by the frontend so they are not placed twice.
+- Known failing test that predates this work: `export::tests::markdown_joins_with_separator_and_normalizes_line_endings`
+  (expects a `---` separator the code does not emit).

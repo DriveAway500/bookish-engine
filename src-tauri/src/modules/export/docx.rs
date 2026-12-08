@@ -7,7 +7,9 @@ use docx_rs::{
 };
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
-use super::markdown::{doc_title, number_chapters};
+use super::bundle::AssetPlan;
+use super::markdown::{doc_title, number_chapters, Doc};
+use super::ExportWarning;
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::paths::ProjectPath;
 
@@ -279,15 +281,43 @@ fn markdown_options() -> Options {
     Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS
 }
 
+const MAX_IMAGE_WIDTH_EMU: u64 = 6 * 914_400; // 6 inches
+const EMU_PER_PIXEL: u64 = 9_525;
+
+/// A PNG picture for Word, scaled down to the page width. `None` when the
+/// image cannot be decoded (Word has no WebP support either).
+fn picture(bytes: &[u8]) -> Option<docx_rs::Pic> {
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let (w, h) = (u64::from(decoded.width()), u64::from(decoded.height()));
+    let mut png = Cursor::new(Vec::new());
+    decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    let (mut w_emu, mut h_emu) = (w * EMU_PER_PIXEL, h * EMU_PER_PIXEL);
+    if w_emu > MAX_IMAGE_WIDTH_EMU {
+        h_emu = h_emu * MAX_IMAGE_WIDTH_EMU / w_emu;
+        w_emu = MAX_IMAGE_WIDTH_EMU;
+    }
+    let pic = docx_rs::Pic::new(&png.into_inner());
+    Some(pic.size(u32::try_from(w_emu).ok()?, u32::try_from(h_emu).ok()?))
+}
+
 pub(super) fn render(
-    docs: &[(ProjectPath, String)],
+    blocks: &[Doc],
     include_toc: bool,
     number: bool,
+    plan: &AssetPlan<'_>,
+    warnings: &mut Vec<ExportWarning>,
 ) -> MosaicResult<Vec<u8>> {
+    let texts: Vec<(ProjectPath, String)> = blocks
+        .iter()
+        .filter_map(|b| match b {
+            Doc::Text(p, c) => Some((p.clone(), c.clone())),
+            Doc::Image(..) => None,
+        })
+        .collect();
     let docs: Vec<(ProjectPath, String)> = if number {
-        number_chapters(docs)
+        number_chapters(&texts)
     } else {
-        docs.to_vec()
+        texts
     };
     let mut b = Builder::new();
 
@@ -308,14 +338,44 @@ pub(super) fn render(
         b.page_break();
     }
 
-    for (i, (_, content)) in docs.iter().enumerate() {
-        if i > 0 {
-            b.page_break();
+    let mut texts = docs.iter();
+    let mut previous_was_text = false;
+    for block in blocks {
+        match block {
+            Doc::Text(..) => {
+                let Some((_, content)) = texts.next() else {
+                    continue;
+                };
+                if previous_was_text {
+                    b.page_break();
+                }
+                for ev in Parser::new_ext(content, markdown_options()) {
+                    b.handle(ev);
+                }
+                b.flush_text_block();
+                previous_was_text = true;
+            }
+            Doc::Image(path, _) => {
+                // Images flow with the text around them: no page breaks.
+                let pic = plan
+                    .static_bytes(path)
+                    .ok()
+                    .and_then(|st| picture(&st.bytes));
+                match pic {
+                    Some(pic) => b.push_paragraph(
+                        Paragraph::new()
+                            .align(AlignmentType::Center)
+                            .add_run(Run::new().add_image(pic)),
+                    ),
+                    None => {
+                        warnings.push(ExportWarning::ImageNotEmbedded { path: path.clone() });
+                        let name = path.file_name();
+                        b.push_paragraph(Paragraph::new().add_run(Run::new().add_text(name)));
+                    }
+                }
+                previous_was_text = false;
+            }
         }
-        for ev in Parser::new_ext(content, markdown_options()) {
-            b.handle(ev);
-        }
-        b.flush_text_block();
     }
 
     let ids = std::mem::take(&mut b.decimal_ids);

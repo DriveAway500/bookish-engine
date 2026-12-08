@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, LayoutGrid, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, Image as ImageIcon, LayoutGrid, MoreHorizontal, Plus } from "lucide-react";
 import type { DragEvent, KeyboardEvent } from "react";
 import { useEditorStore, useProjectStore, useStructureStore, type DirEntryDto } from "@/state";
 import { useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
@@ -7,7 +7,7 @@ import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrig
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import { Input, StatusDot } from "@/shared/ui/misc";
-import { basename, dirname, isHidden, isMarkdown, join } from "@/lib/paths";
+import { basename, dirname, isCanvasFile, isHidden, isImage, isMarkdown, join } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 import { CANVAS_DRAG_MIME } from "./Canvas";
 import { canDropPathInto, useTreeDropHover } from "./treeDrop";
@@ -62,13 +62,13 @@ export function FolderTree() {
 
   const nodes = useMemo(() => buildTree(tree), [tree]);
   const canvasFolders = useMemo(() => {
-    const withMarkdown = new Set<string>();
+    const withCanvasFiles = new Set<string>();
     for (const entry of tree) {
-      if (entry.kind !== "File" || !isMarkdown(entry.path) || isHidden(entry.path)) continue;
-      for (let dir = dirname(entry.path); dir !== "" && !withMarkdown.has(dir); dir = dirname(dir)) withMarkdown.add(dir);
+      if (entry.kind !== "File" || !isCanvasFile(entry.path) || isHidden(entry.path)) continue;
+      for (let dir = dirname(entry.path); dir !== "" && !withCanvasFiles.has(dir); dir = dirname(dir)) withCanvasFiles.add(dir);
     }
     return new Set(tree
-      .filter((entry) => entry.kind === "Dir" && !isHidden(entry.path) && withMarkdown.has(entry.path))
+      .filter((entry) => entry.kind === "Dir" && !isHidden(entry.path) && withCanvasFiles.has(entry.path))
       .map((entry) => entry.path));
   }, [tree]);
   const toggle = (path: string) => setCollapsed((state) => {
@@ -173,7 +173,8 @@ export function FolderTree() {
     const isSelected = node.dir && selectedFolder === node.path;
     const isActive = !node.dir && activePath === node.path;
     const canEdit = !node.dir && isMarkdown(node.path);
-    const canAddToCanvas = canEdit || (node.dir && canvasFolders.has(node.path));
+    const isImg = !node.dir && isImage(node.path);
+    const canAddToCanvas = canEdit || isImg || (node.dir && canvasFolders.has(node.path));
     const hasChildren = node.dir && node.children.length > 0;
 
     return (
@@ -234,7 +235,7 @@ export function FolderTree() {
               >
                 {node.dir
                   ? (open ? <FolderOpen size={14} className="shrink-0 text-muted" /> : <Folder size={14} className="shrink-0 text-muted" />)
-                  : canEdit ? <FileText size={14} className="shrink-0 text-muted" /> : <ExternalLink size={14} className="shrink-0 text-muted" />}
+                    : isImg ? <ImageIcon size={14} className="shrink-0 text-muted" /> : canEdit ? <FileText size={14} className="shrink-0 text-muted" /> : <ExternalLink size={14} className="shrink-0 text-muted" />}
                 <span className="truncate">{node.name}</span>
                 <span className="ml-auto flex shrink-0 items-center gap-1.5">
                   {!node.dir && unversioned.has(node.path) && <StatusDot tone="amber" title="Changes not yet in a version" />}
@@ -256,7 +257,7 @@ export function FolderTree() {
                 <MenuContent align="end">
                   {!node.dir && canEdit && <MenuItem onSelect={() => void openFile(node.path)}>Open in editor</MenuItem>}
                   {!node.dir && !canEdit && <MenuItem onSelect={() => void ops.revealOnDisk(node.path)}>Reveal on disk</MenuItem>}
-                  {!node.dir && canEdit && <MenuItem onSelect={() => void ops.revealOnCanvas(node.path)}>Reveal on canvas</MenuItem>}
+                  {!node.dir && (canEdit || isImg) && <MenuItem onSelect={() => void ops.revealOnCanvas(node.path)}>Reveal on canvas</MenuItem>}
                   {node.dir && <MenuItem onSelect={() => setDialog({ title: "New file", initial: "untitled.md", submit: (value) => ops.newFile(node.path, value) })}>New file here</MenuItem>}
                   <MenuItem onSelect={() => rename(node)}>Rename…</MenuItem>
                   <MenuItem onSelect={() => setDialog({ title: `Move ${node.name}`, initial: node.path, submit: (value) => ops.move(node.path, value) })}>Move…</MenuItem>
@@ -268,7 +269,7 @@ export function FolderTree() {
           <ContextContent>
             {!node.dir && canEdit && <ContextItem onSelect={() => void openFile(node.path)}>Open in editor</ContextItem>}
             {!node.dir && !canEdit && <ContextItem onSelect={() => void ops.revealOnDisk(node.path)}>Reveal on disk</ContextItem>}
-            {!node.dir && canEdit && <ContextItem onSelect={() => void ops.revealOnCanvas(node.path)}>Reveal on canvas</ContextItem>}
+            {!node.dir && (canEdit || isImg) && <ContextItem onSelect={() => void ops.revealOnCanvas(node.path)}>Reveal on canvas</ContextItem>}
             {node.dir && <ContextItem onSelect={() => setDialog({ title: "New file", initial: "untitled.md", submit: (value) => ops.newFile(node.path, value) })}>New file here</ContextItem>}
             <ContextItem onSelect={() => rename(node)}>Rename…</ContextItem>
             <ContextItem onSelect={() => setDialog({ title: `Move ${node.name}`, initial: node.path, submit: (value) => ops.move(node.path, value) })}>Move…</ContextItem>

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { clearAssets } from "@/lib/markdown";
 import { devtools } from "zustand/middleware";
 import { fileApi, gitApi, projectApi } from "@/backend";
 import type { Author, DirEntryDto, GitStatus, ProjectInfo, RecentProject } from "./types";
@@ -48,6 +49,7 @@ export const useProjectStore = create<ProjectState>()(
       const refreshRecentsSafe = () => get().refreshRecentProjects().catch(() => undefined);
 
       const adopt = async (info: ProjectInfo) => {
+        clearAssets(); // cached image bytes belong to the previous project
         if (get().info) await runClosed();
         useNoticesStore.getState().dismiss();
         set({ info, tree: info.tree, dirty: info.dirty.pending_writes + info.dirty.in_flight });
@@ -100,6 +102,7 @@ export const useProjectStore = create<ProjectState>()(
           // any editor/canvas/book changes; a failed close leaves this project mounted.
           if (!force) await runBeforeClose();
           await projectApi.close(force);
+          clearAssets();
           await resetAfterBackendClose();
         },
 

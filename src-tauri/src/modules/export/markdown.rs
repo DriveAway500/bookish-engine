@@ -144,19 +144,68 @@ pub(super) fn doc_title(path: &ProjectPath, content: &str) -> (String, bool) {
     }
 }
 
+/// One block of the generated document.
+#[derive(Debug, Clone)]
+pub(super) enum Doc {
+    /// A Markdown document.
+    Text(ProjectPath, String),
+    /// An image item of the canvas: a single Markdown image line.
+    Image(ProjectPath, String),
+}
+
+#[cfg(test)]
 pub(super) fn render(docs: &[(ProjectPath, String)], include_toc: bool, number: bool) -> String {
-    let docs: Vec<(ProjectPath, String)> = if number {
-        number_chapters(docs)
+    let docs: Vec<Doc> = docs
+        .iter()
+        .map(|(p, c)| Doc::Text(p.clone(), c.clone()))
+        .collect();
+    render_docs(&docs, include_toc, number)
+}
+
+pub(super) fn render_docs(blocks: &[Doc], include_toc: bool, number: bool) -> String {
+    let texts: Vec<(ProjectPath, String)> = blocks
+        .iter()
+        .filter_map(|b| match b {
+            Doc::Text(p, c) => Some((p.clone(), c.clone())),
+            Doc::Image(..) => None,
+        })
+        .collect();
+    let texts: Vec<(ProjectPath, String)> = if number {
+        number_chapters(&texts)
     } else {
-        docs.iter()
+        texts
+            .iter()
             .map(|(p, c)| (p.clone(), normalize(c)))
             .collect()
     };
-    let mut body_parts = Vec::with_capacity(docs.len());
-    for (_, c) in &docs {
-        body_parts.push(c.trim_end_matches('\n').to_string());
+    let mut next_text = texts.iter();
+    // (is_image, content) in document order.
+    let mut parts: Vec<(bool, String)> = Vec::with_capacity(blocks.len());
+    for b in blocks {
+        match b {
+            Doc::Text(..) => {
+                if let Some((_, c)) = next_text.next() {
+                    parts.push((false, c.trim_end_matches('\n').to_string()));
+                }
+            }
+            Doc::Image(_, md) => parts.push((true, md.clone())),
+        }
     }
-    let body = body_parts.join("\n");
+    let mut body = String::new();
+    for (i, (is_image, part)) in parts.iter().enumerate() {
+        if i > 0 {
+            // An image is a block of its own: blank lines on both sides keep it
+            // out of the neighbouring paragraphs.
+            let prev_image = parts.get(i - 1).is_some_and(|(img, _)| *img);
+            body.push_str(if prev_image || *is_image {
+                "\n\n"
+            } else {
+                "\n"
+            });
+        }
+        body.push_str(part);
+    }
+    let docs = texts;
 
     let mut out = String::new();
     if include_toc {

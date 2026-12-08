@@ -347,7 +347,9 @@ impl ProjectState {
         self.tree
             .read()
             .values()
-            .filter(|e| e.path.parent_folder().as_ref() == Some(dir) && !layout::is_app_path(&e.path))
+            .filter(|e| {
+                e.path.parent_folder().as_ref() == Some(dir) && !layout::is_app_path(&e.path)
+            })
             .cloned()
             .collect()
     }

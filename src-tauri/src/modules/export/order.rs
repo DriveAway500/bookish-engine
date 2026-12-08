@@ -5,6 +5,7 @@ use super::{
     EdgeResolution, EdgeResolutionStatus, ExportOrdering, ExportSource, ExportWarning,
     ReadingOrderReport,
 };
+use crate::modules::assets::is_image_path;
 use crate::modules::canvas::{Connection, PieceLayout};
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::paths::{DirEntry, EntryKind, ProjectPath};
@@ -46,11 +47,14 @@ struct ResolvedCanvas {
 }
 
 fn hidden(path: &ProjectPath) -> bool {
-    path.to_string_lossy().split('/').any(|part| part.starts_with('.'))
+    path.to_string_lossy()
+        .split('/')
+        .any(|part| part.starts_with('.'))
 }
 
 fn is_markdown(path: &ProjectPath) -> bool {
-    path.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
 }
 
 fn default_layout(index: usize) -> PieceLayout {
@@ -60,6 +64,7 @@ fn default_layout(index: usize) -> PieceLayout {
         w: 264.0,
         h: 168.0,
         collapsed: false,
+        ignored: false,
     }
 }
 
@@ -100,10 +105,8 @@ fn resolve_canvas_recursive(
         .map(|entry| (entry.path.clone(), entry))
         .collect();
 
-    let mut candidates: BTreeSet<ProjectPath> = children
-        .iter()
-        .map(|entry| entry.path.clone())
-        .collect();
+    let mut candidates: BTreeSet<ProjectPath> =
+        children.iter().map(|entry| entry.path.clone()).collect();
     if let Some(meta) = &metadata {
         candidates.extend(meta.pieces.keys().cloned());
     }
@@ -132,7 +135,22 @@ fn resolve_canvas_recursive(
             value
         });
 
+        // Ignored nodes are dropped before the graph exists: they are never a
+        // node, never an endpoint of an edge (so nothing bridges over them) and
+        // an ignored directory is not even entered, which excludes its subtree.
+        if layout.ignored {
+            continue;
+        }
+
         match child_by_path.get(&path).map(|entry| entry.kind) {
+            Some(EntryKind::File) if is_image_path(&path) => {
+                nodes.push(ResolvedNode {
+                    path: path.clone(),
+                    layout,
+                    weight: 1,
+                    expanded: vec![path],
+                });
+            }
             Some(EntryKind::File) if is_markdown(&path) => {
                 if state.read_file(&path).is_some() {
                     nodes.push(ResolvedNode {
@@ -153,9 +171,11 @@ fn resolve_canvas_recursive(
             Some(EntryKind::Dir) => {
                 let nested = resolve_canvas_recursive(state, &path, ordering, depth + 1)?;
                 if nested.documents.is_empty() {
-                    warnings.extend(nested.warnings.into_iter().filter(|warning| {
-                        !matches!(warning, ExportWarning::EmptyCanvas { .. })
-                    }));
+                    warnings.extend(
+                        nested.warnings.into_iter().filter(|warning| {
+                            !matches!(warning, ExportWarning::EmptyCanvas { .. })
+                        }),
+                    );
                     continue;
                 }
                 warnings.extend(nested.warnings);
@@ -215,6 +235,27 @@ fn resolve_canvas_recursive(
     })
 }
 
+/// Whether `path`, or any folder above it, is marked ignored in its canvas.
+pub(super) fn is_ignored(state: &ProjectState, path: &ProjectPath) -> bool {
+    let mut current = path.clone();
+    while let Some(parent) = current.parent_folder() {
+        if let Ok(meta) = state.load_canvas(&parent) {
+            if meta
+                .pieces
+                .get(&current)
+                .is_some_and(|layout| layout.ignored)
+            {
+                return true;
+            }
+        }
+        if parent.is_root() {
+            break;
+        }
+        current = parent;
+    }
+    false
+}
+
 /// Resolves a folder source, recursively expanding directory nodes.
 pub fn resolve_order(
     state: &ProjectState,
@@ -226,7 +267,15 @@ pub fn resolve_order(
             let mut warnings = Vec::new();
             let mut output = Vec::new();
             for path in paths {
-                if state.read_file(path).is_some() {
+                if is_ignored(state, path) {
+                    continue;
+                }
+                let present = if is_image_path(path) {
+                    state.contains(path)
+                } else {
+                    state.read_file(path).is_some()
+                };
+                if present {
                     output.push(path.clone());
                 } else {
                     warnings.push(ExportWarning::MissingDocument { path: path.clone() });
@@ -372,7 +421,11 @@ fn connected_components(
 
     let mut remaining: HashSet<ProjectPath> = nodes.iter().map(|node| node.path.clone()).collect();
     let mut components = Vec::new();
-    while let Some(seed) = remaining.iter().min_by_key(|path| key(path, &layouts[*path])).cloned() {
+    while let Some(seed) = remaining
+        .iter()
+        .min_by_key(|path| key(path, &layouts[*path]))
+        .cloned()
+    {
         remaining.remove(&seed);
         let mut stack = vec![seed];
         let mut component = Vec::new();
@@ -389,11 +442,7 @@ fn connected_components(
         component.sort_by_key(|path| key(path, &layouts[path]));
         components.push(component);
     }
-    components.sort_by_key(|component| {
-        component
-            .first()
-            .map(|path| key(path, &layouts[path]))
-    });
+    components.sort_by_key(|component| component.first().map(|path| key(path, &layouts[path])));
     components
 }
 
@@ -536,8 +585,8 @@ fn first_chain_weight(
         return 0;
     };
     // The junction is the shared pivot, not part of any branch being measured.
-    let start_is_junction = incoming.get(start).map_or(0, Vec::len) > 1
-        || outgoing.get(start).map_or(0, Vec::len) > 1;
+    let start_is_junction =
+        incoming.get(start).map_or(0, Vec::len) > 1 || outgoing.get(start).map_or(0, Vec::len) > 1;
     let mut total = 0usize;
     for (index, path) in chain.iter().enumerate() {
         if index == 0 && start_is_junction {
@@ -563,9 +612,13 @@ fn first_chain_y(
     let Some(start) = chain.first() else {
         return OrdF64(0.0);
     };
-    let start_is_junction = incoming.get(start).map_or(0, Vec::len) > 1
-        || outgoing.get(start).map_or(0, Vec::len) > 1;
-    let path = if start_is_junction { chain.get(1).unwrap_or(start) } else { start };
+    let start_is_junction =
+        incoming.get(start).map_or(0, Vec::len) > 1 || outgoing.get(start).map_or(0, Vec::len) > 1;
+    let path = if start_is_junction {
+        chain.get(1).unwrap_or(start)
+    } else {
+        start
+    };
     OrdF64(layouts.get(path).map_or(0.0, |layout| layout.y))
 }
 
@@ -588,10 +641,8 @@ fn topological_extension(
         .iter()
         .map(|node| (node.path.clone(), key(&node.path, &node.layout)))
         .collect();
-    let mut indegree: HashMap<ProjectPath, usize> = nodes
-        .iter()
-        .map(|node| (node.path.clone(), 0))
-        .collect();
+    let mut indegree: HashMap<ProjectPath, usize> =
+        nodes.iter().map(|node| (node.path.clone(), 0)).collect();
     let mut outgoing = HashMap::<ProjectPath, Vec<ProjectPath>>::new();
     for (from, to) in edges {
         if from == to || !indegree.contains_key(from) || !indegree.contains_key(to) {

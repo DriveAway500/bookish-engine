@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, FileUp, ImagePlus } from "lucide-react";
 import { useProjectStore, useStructureStore, useUiConfigStore } from "@/state";
-import { useCanvasActions, useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
+import { useCanvasActions, useFileOps, useImport, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
+import { listenFileDrop } from "@/platform/fileDrop";
 import { Button } from "@/shared/ui/button";
 import { EmptyState, Spinner } from "@/shared/ui/misc";
 import { clamp } from "@/lib/utils";
@@ -29,6 +30,7 @@ export function Canvas() {
   const selectFolder = useSelectFolder();
   const ops = useFileOps();
   const { createPieceAt, addExistingPiece } = useCanvasActions();
+  const { importImages, importMarkdown, importDropped } = useImport();
 
   const surface = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ x: 0, y: 0, zoom: 1 });
@@ -135,6 +137,26 @@ export function Canvas() {
     const top = rect?.top ?? 0;
     return { x: (cx - left - view.x) / view.zoom, y: (cy - top - view.y) / view.zoom };
   };
+
+  // Files dragged in from the operating system. The webview reports them itself (not as HTML drag events).
+  const osDrop = useRef({ toWorld, importDropped });
+  osDrop.current = { toWorld, importDropped };
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    let alive = true;
+    const overCanvas = (x: number, y: number) => document.elementFromPoint(x, y)?.closest("[data-canvas-drop]") != null;
+    void listenFileDrop((event) => {
+      if (event.type === "leave") { setDropActive(false); return; }
+      const over = overCanvas(event.x, event.y);
+      if (event.type !== "drop") { setDropActive(over); return; }
+      setDropActive(false);
+      if (over && event.paths.length > 0) {
+        const world = osDrop.current.toWorld(event.x, event.y);
+        void osDrop.current.importDropped(event.paths, { x: Math.round(world.x - 130), y: Math.round(world.y - 19) });
+      }
+    }).then((unlisten) => { if (alive) off = unlisten; else unlisten(); }).catch(() => { /* not running inside the app shell */ });
+    return () => { alive = false; off?.(); };
+  }, []);
   
   const pieces = useMemo(() => Object.entries(canvas?.pieces ?? {}), [canvas?.pieces]);
   const entryKinds = useMemo(() => new Map(projectTree.map((entry) => [entry.path, entry.kind])), [projectTree]);
@@ -374,19 +396,23 @@ export function Canvas() {
         </nav>
         <div className="flex items-center gap-0.5">
           {loading && <Spinner className="mr-2" />}
+          <button type="button" onClick={() => void importImages()} title="Import images (PNG, JPG, WebP, GIF) into this folder" className="flex h-8 items-center gap-1.5 rounded px-2 text-xs text-muted hover:bg-hover hover:text-fg"><ImagePlus size={14} />Images</button>
+          <button type="button" onClick={() => void importMarkdown()} title="Import Markdown files into this folder" className="flex h-8 items-center gap-1.5 rounded px-2 text-xs text-muted hover:bg-hover hover:text-fg"><FileUp size={14} />Markdown</button>
         </div>
       </div>
 
       {!canvas ? (
         <div className="canvas-dots relative flex-1">{loading ? <div className="flex h-full items-center justify-center"><Spinner /></div> : <EmptyState title="Could not load this canvas" action={<Button variant="primary" onClick={() => void useStructureStore.getState().reloadCanvas()}>Retry</Button>} />}</div>
       ) : pieces.length === 0 ? (
-        <div ref={emptySurface} {...dropProps} className={`canvas-dots flex flex-1 flex-col items-center justify-center gap-2 ${dropActive ? "ring-2 ring-inset ring-accent" : ""}`}>
+        <div ref={emptySurface} data-canvas-drop {...dropProps} className={`canvas-dots flex flex-1 flex-col items-center justify-center gap-2 ${dropActive ? "ring-2 ring-inset ring-accent" : ""}`}>
           <EmptyState title="Nothing on this canvas yet" action={<Button variant="primary" onClick={() => void ops.newFile(folder)}>+ New file</Button>} />
           <p className="text-xs text-muted">Drag Markdown files or non-empty directories from the tree to move them into this folder and add them here.</p>
+          <p className="text-xs text-muted">Or import images and Markdown files from your computer with the buttons above, or drop them here.</p>
         </div>
       ) : (
         <div
           ref={surface}
+          data-canvas-drop
           className={`canvas-dots relative flex-1 overflow-hidden ${dropActive ? "ring-2 ring-inset ring-accent" : ""}`}
           style={{ backgroundSize: `${24 * view.zoom}px ${24 * view.zoom}px`, backgroundPosition: `${view.x}px ${view.y}px`, cursor: panning ? "grabbing" : linking ? "crosshair" : "default" }}
           onPointerDown={onBgPointerDown}
@@ -408,6 +434,7 @@ export function Canvas() {
                     selected={selConn === c.id}
                     overridden={edgeResolutionById.get(c.id)?.status === "overridden"}
                     overrideReason={edgeResolutionById.get(c.id)?.reason}
+                    muted={canvas.pieces[c.from]?.ignored === true || canvas.pieces[c.to]?.ignored === true}
                     onSelect={setSelConn}
                     onEdit={setEditConn}
                     zoom={view.zoom}

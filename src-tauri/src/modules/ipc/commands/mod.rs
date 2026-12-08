@@ -1,5 +1,7 @@
 //! Tauri commands, grouped like `commands.ts`.
 
+/// Image import and asset commands.
+pub mod assets;
 /// Canvas commands.
 pub mod canvas;
 /// Export commands.

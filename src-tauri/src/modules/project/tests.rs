@@ -116,6 +116,7 @@ async fn open_loads_markdown_and_canvas_and_lists_everything() {
             w: 10.0,
             h: 10.0,
             collapsed: false,
+            ignored: false,
         },
     );
     write_disk(
@@ -132,7 +133,9 @@ async fn open_loads_markdown_and_canvas_and_lists_everything() {
     );
     assert!(st.tree().iter().any(|d| d.path == p("image.png")));
     assert!(
-        st.tree().iter().all(|d| !d.path.starts_with(&p(".mosaicplus"))),
+        st.tree()
+            .iter()
+            .all(|d| !d.path.starts_with(&p(".mosaicplus"))),
         "the app folder is not part of the author's tree"
     );
     assert_eq!(st.load_canvas(&p("chars")).expect("canvas").pieces.len(), 1);
@@ -555,7 +558,10 @@ async fn book_json_round_trips_through_the_project() {
     // no book.json yet: NOT_FOUND on read, then create + write works
     let fresh = tempfile::tempdir().expect("fresh");
     let project = open(fresh.path()).await;
-    assert!(project.state().read_file(&p(".mosaicplus/book.json")).is_none());
+    assert!(project
+        .state()
+        .read_file(&p(".mosaicplus/book.json"))
+        .is_none());
     project
         .state()
         .create_file(&p(".mosaicplus/book.json"))
@@ -671,6 +677,7 @@ fn layout_of(piece: &str) -> crate::modules::canvas::PieceLayout {
         w: 10.0,
         h: 10.0,
         collapsed: false,
+        ignored: false,
     }
 }
 
@@ -685,15 +692,18 @@ async fn app_json_files_live_only_in_the_hidden_app_folder() {
 
     let mut inner = crate::modules::canvas::CanvasMeta::new(p("novel"));
     inner.pieces.insert(p("novel/one.md"), layout_of("one"));
-    st.save_canvas(&p("novel"), inner).expect("save novel canvas");
+    st.save_canvas(&p("novel"), inner)
+        .expect("save novel canvas");
 
     // the project root gets a canvas too
     let mut root = crate::modules::canvas::CanvasMeta::new(ProjectPath::root());
     root.pieces.insert(p("novel"), layout_of("novel"));
     root.pieces.insert(p("intro.md"), layout_of("intro"));
-    st.save_canvas(&ProjectPath::root(), root).expect("save root canvas");
+    st.save_canvas(&ProjectPath::root(), root)
+        .expect("save root canvas");
 
-    st.create_file(&crate::modules::paths::layout::book_file()).expect("book");
+    st.create_file(&crate::modules::paths::layout::book_file())
+        .expect("book");
     st.write_file(&crate::modules::paths::layout::book_file(), "{}".into())
         .expect("write book");
     project.flush().await.expect("flush");
@@ -745,7 +755,10 @@ async fn renaming_or_deleting_a_folder_moves_or_removes_its_canvas_on_disk() {
         st.save_canvas(&p(folder), meta).expect("save");
     }
     project.flush().await.expect("flush");
-    assert!(dir.path().join(".mosaicplus/canvases/old/.canvas.json").is_file());
+    assert!(dir
+        .path()
+        .join(".mosaicplus/canvases/old/.canvas.json")
+        .is_file());
 
     st.rename(&p("old"), &p("new")).expect("rename");
     st.delete(&p("gone")).expect("delete");
@@ -756,7 +769,11 @@ async fn renaming_or_deleting_a_folder_moves_or_removes_its_canvas_on_disk() {
         [".mosaicplus/canvases/new/.canvas.json"],
         "the canvas followed the rename and the deleted folder's canvas is gone"
     );
-    assert!(st.load_canvas(&p("new")).expect("load").pieces.contains_key(&p("new/x.md")));
+    assert!(st
+        .load_canvas(&p("new"))
+        .expect("load")
+        .pieces
+        .contains_key(&p("new/x.md")));
     project.close().await.expect("close");
 }
 
@@ -780,6 +797,332 @@ async fn exporting_from_the_project_root_uses_the_root_canvas() {
     let report = crate::modules::export::resolve_reading_flow(&st, &ProjectPath::root())
         .expect("reading order for the root");
     let names: Vec<_> = report.paths.iter().map(|p| p.to_string()).collect();
-    assert_eq!(names, ["b.md", "a.md"], "the arrow b → a decides, not the file names");
+    assert_eq!(
+        names,
+        ["b.md", "a.md"],
+        "the arrow b → a decides, not the file names"
+    );
+    project.close().await.expect("close");
+}
+
+// ---- import of external images and Markdown ---------------------------------------
+
+fn png(color: [u8; 4]) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(2, 2, image::Rgba(color));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .expect("png");
+    out.into_inner()
+}
+
+fn animated_gif() -> Vec<u8> {
+    use image::codecs::gif::GifEncoder;
+    use image::{Delay, Frame, Rgba, RgbaImage};
+    let mut buf = Vec::new();
+    {
+        let mut enc = GifEncoder::new(&mut buf);
+        for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+            let f = RgbaImage::from_pixel(3, 3, Rgba(color));
+            enc.encode_frame(Frame::from_parts(
+                f,
+                0,
+                0,
+                Delay::from_numer_denom_ms(50, 1),
+            ))
+            .expect("frame");
+        }
+    }
+    buf
+}
+
+fn write_bytes(dir: &Path, rel: &str, bytes: &[u8]) -> PathBuf {
+    let path = dir.join(rel);
+    std::fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+    std::fs::write(&path, bytes).expect("write");
+    path
+}
+
+fn names_of(report: &ImportReport) -> Vec<String> {
+    report.imported.iter().map(|f| f.path.to_string()).collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn importing_images_copies_them_into_the_project_and_survives_a_restart() {
+    let proj = tempfile::tempdir().expect("p");
+    let ext = tempfile::tempdir().expect("e");
+    write_disk(proj.path(), "book/a.md", "a");
+    let project = open(proj.path()).await;
+    let sources = vec![
+        write_bytes(ext.path(), "one.png", &png([1, 2, 3, 255])),
+        write_bytes(
+            ext.path(),
+            "My Photo (1).JPG",
+            &[0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3],
+        ),
+        write_bytes(ext.path(), "anim.gif", &animated_gif()),
+        write_bytes(ext.path(), "logo.svg", b"<svg/>"),
+        write_bytes(ext.path(), "fake.png", b"not really a png"),
+        PathBuf::from("relative.png"),
+    ];
+    let report = project
+        .import_images(&p("book"), sources.clone())
+        .await
+        .expect("import");
+    assert_eq!(
+        names_of(&report),
+        ["book/one.png", "book/My-Photo-1.jpg", "book/anim.png"],
+        "GIF is stored as PNG; names are safe; extensions follow the content"
+    );
+    assert!(report.imported.iter().all(|f| f.kind == ImportKind::Image));
+    assert_eq!(report.skipped.len(), 3, "{:?}", report.skipped);
+    assert!(report.skipped.iter().all(|s| !s.reason.is_empty()));
+
+    // A second import never overwrites: the names are made unique.
+    let again = project
+        .import_images(&p("book"), sources[..1].to_vec())
+        .await
+        .expect("again");
+    assert_eq!(names_of(&again), ["book/one-2.png"]);
+
+    project.flush().await.expect("flush");
+    assert_eq!(
+        std::fs::read(proj.path().join("book/one.png")).expect("one"),
+        png([1, 2, 3, 255])
+    );
+    let gif_png = std::fs::read(proj.path().join("book/anim.png")).expect("anim");
+    let px = image::load_from_memory(&gif_png)
+        .expect("decode")
+        .to_rgba8();
+    assert_eq!(px.get_pixel(0, 0).0, [255, 0, 0, 255], "static first frame");
+    assert!(!proj.path().join("book/anim.gif").exists());
+    assert!(
+        ext.path().join("one.png").exists(),
+        "the source is untouched"
+    );
+    project.close().await.expect("close");
+
+    let reopened = open(proj.path()).await;
+    let tree = reopened.info().await.expect("info").tree;
+    for name in [
+        "book/one.png",
+        "book/one-2.png",
+        "book/anim.png",
+        "book/My-Photo-1.jpg",
+    ] {
+        assert!(
+            tree.iter().any(|e| e.path.to_string() == name),
+            "{name} after restart"
+        );
+    }
+    reopened.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn importing_into_a_missing_or_hidden_folder_is_refused() {
+    let proj = tempfile::tempdir().expect("p");
+    let project = open(proj.path()).await;
+    assert!(project.import_images(&p("nope"), vec![]).await.is_err());
+    assert!(project
+        .import_images(&p(".mosaicplus"), vec![])
+        .await
+        .is_err());
+    project.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn importing_markdown_preserves_the_text_byte_for_byte() {
+    let proj = tempfile::tempdir().expect("p");
+    let ext = tempfile::tempdir().expect("e");
+    write_disk(proj.path(), "notes.md", "mine");
+    let project = open(proj.path()).await;
+    let text = "\u{feff}# Título\r\n\r\ntexto com **ênfase**, `code`, [link](https://x.test) e ![remote](https://x.test/a.png)\r\n\r\n```rust\r\nfn main() {}\r\n```\r\n\r\n| a | b |\r\n|---|---|\r\n| 1 | 2 |\r\n";
+    let a = write_bytes(ext.path(), "notes.md", text.as_bytes());
+    let bad = write_bytes(ext.path(), "latin1.md", &[b'c', b'a', b'f', 0xE9]);
+    let txt = write_bytes(ext.path(), "readme.txt", b"x");
+    let report = project
+        .import_markdown(&ProjectPath::root(), vec![a, bad, txt])
+        .await
+        .expect("import");
+    assert_eq!(
+        names_of(&report),
+        ["notes-2.md"],
+        "never overwrites notes.md"
+    );
+    assert_eq!(report.skipped.len(), 2);
+    assert_eq!(report.rewritten_references, 0);
+    project.flush().await.expect("flush");
+    assert_eq!(
+        std::fs::read_to_string(proj.path().join("notes-2.md")).expect("r"),
+        text
+    );
+    assert_eq!(
+        std::fs::read_to_string(proj.path().join("notes.md")).expect("r"),
+        "mine"
+    );
+    project.close().await.expect("close");
+    let reopened = open(proj.path()).await;
+    assert_eq!(
+        reopened.state().read_file(&p("notes-2.md")).as_deref(),
+        Some(text)
+    );
+    reopened.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn importing_markdown_brings_its_local_images_and_keeps_other_references() {
+    let proj = tempfile::tempdir().expect("p");
+    let ext = tempfile::tempdir().expect("e");
+    write_disk(proj.path(), "book/x.md", "x");
+    write_bytes(ext.path(), "docs/img/shot one.png", &png([1, 1, 1, 255]));
+    write_bytes(ext.path(), "shared/top.png", &png([2, 2, 2, 255]));
+    write_bytes(ext.path(), "docs/same.png", &png([3, 3, 3, 255]));
+    write_bytes(ext.path(), "docs/clash.png", &png([4, 4, 4, 255]));
+    write_disk(proj.path(), "book/clash.png", "already here");
+    let md = "![a](img/shot%20one.png) ![b](../shared/top.png \"t\") ![c](same.png) ![d](same.png)\n\n![e](clash.png) ![f](https://x.test/r.png) ![g](missing.png)\n\n```\n![h](code.png)\n```\n";
+    let src = write_bytes(ext.path(), "docs/chapter.md", md.as_bytes());
+    let project = open(proj.path()).await;
+    let report = project
+        .import_markdown(&p("book"), vec![src])
+        .await
+        .expect("import");
+
+    let assets: Vec<String> = report
+        .imported
+        .iter()
+        .filter(|f| f.kind == ImportKind::Asset)
+        .map(|f| f.path.to_string())
+        .collect();
+    assert_eq!(
+        assets,
+        [
+            "book/shot-one.png",
+            "book/top.png",
+            "book/same.png",
+            "book/clash-2.png"
+        ],
+        "same.png is copied once"
+    );
+    assert!(report
+        .imported
+        .iter()
+        .any(|f| f.kind == ImportKind::Markdown && f.path == p("book/chapter.md")));
+    assert_eq!(report.unresolved.len(), 1);
+    assert_eq!(report.unresolved[0].reference, "missing.png");
+    assert_eq!(
+        report.rewritten_references, 3,
+        "same.png keeps its name; the two moved ones and clash change"
+    );
+
+    let doc = project
+        .state()
+        .read_file(&p("book/chapter.md"))
+        .expect("doc");
+    assert_eq!(
+        doc,
+        "![a](shot-one.png) ![b](top.png \"t\") ![c](same.png) ![d](same.png)\n\n![e](clash-2.png) ![f](https://x.test/r.png) ![g](missing.png)\n\n```\n![h](code.png)\n```\n"
+    );
+    project.flush().await.expect("flush");
+    assert_eq!(
+        std::fs::read(proj.path().join("book/clash.png")).expect("c"),
+        b"already here",
+        "existing asset untouched"
+    );
+    assert_eq!(
+        std::fs::read(proj.path().join("book/clash-2.png")).expect("c2"),
+        png([4, 4, 4, 255])
+    );
+    project.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_gif_references_become_static_pngs() {
+    let proj = tempfile::tempdir().expect("p");
+    let ext = tempfile::tempdir().expect("e");
+    write_bytes(ext.path(), "loop.gif", &animated_gif());
+    let src = write_bytes(ext.path(), "a.md", b"![l](loop.gif)\n");
+    let project = open(proj.path()).await;
+    let report = project
+        .import_markdown(&ProjectPath::root(), vec![src])
+        .await
+        .expect("import");
+    assert_eq!(report.rewritten_references, 1);
+    assert_eq!(
+        project.state().read_file(&p("a.md")).as_deref(),
+        Some("![l](loop.png)\n")
+    );
+    project.flush().await.expect("flush");
+    assert!(std::fs::read(proj.path().join("loop.png"))
+        .expect("png")
+        .starts_with(b"\x89PNG"));
+    project.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn assets_are_served_statically_and_only_for_images() {
+    let proj = tempfile::tempdir().expect("p");
+    write_bytes(proj.path(), "a.gif", &animated_gif());
+    write_bytes(proj.path(), "b.png", &png([9, 9, 9, 255]));
+    write_disk(proj.path(), "c.md", "x");
+    let project = open(proj.path()).await;
+    let gif = project.read_asset(&p("a.gif")).await.expect("gif");
+    assert_eq!(gif.mime, "image/png");
+    assert!(gif.bytes.starts_with(b"\x89PNG"));
+    assert_eq!(
+        project.read_asset(&p("b.png")).await.expect("png").mime,
+        "image/png"
+    );
+    assert!(project.read_asset(&p("c.md")).await.is_err());
+    assert!(project.read_asset(&p("missing.png")).await.is_err());
+    project.close().await.expect("close");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imported_markdown_images_flow_through_export_once_when_ignored_as_items() {
+    use crate::modules::export::ExportFormat;
+    let proj = tempfile::tempdir().expect("p");
+    let ext = tempfile::tempdir().expect("e");
+    write_bytes(ext.path(), "pic.png", &png([7, 7, 7, 255]));
+    let src = write_bytes(ext.path(), "doc.md", b"Hello\n\n![p](pic.png)\n");
+    let project = open(proj.path()).await;
+    project
+        .import_markdown(&ProjectPath::root(), vec![src])
+        .await
+        .expect("import");
+    // What the app does after importing: the asset is a canvas item, ignored.
+    let mut meta = crate::modules::canvas::CanvasMeta::new(ProjectPath::root());
+    for (name, ignored) in [("doc.md", false), ("pic.png", true)] {
+        let mut l = layout_of(name);
+        l.ignored = ignored;
+        meta.pieces.insert(p(name), l);
+    }
+    project
+        .state()
+        .save_canvas(&ProjectPath::root(), meta)
+        .expect("canvas");
+    let out_dir = tempfile::tempdir().expect("o");
+    let out = out_dir.path().join("out.md");
+    let report = project
+        .export(
+            ExportOptions {
+                source: ExportSource::Folder(ProjectPath::root()),
+                format: ExportFormat::Markdown,
+                ordering: ExportOrdering::ReadingFlow,
+                include_toc: false,
+                number_chapters: false,
+                output: out.clone(),
+            },
+            ExportFormat::Markdown,
+        )
+        .await
+        .expect("export");
+    assert_eq!(report.assets, 1);
+    assert_eq!(
+        std::fs::read_to_string(&out).expect("md"),
+        "Hello\n\n![p](pic.png)\n"
+    );
+    assert_eq!(
+        std::fs::read(out_dir.path().join("pic.png")).expect("png"),
+        png([7, 7, 7, 255])
+    );
     project.close().await.expect("close");
 }

@@ -6,7 +6,7 @@ import { useNoticesStore } from "./notices";
 import { useProjectStore } from "./project";
 import { onBeforeProjectClose, onProjectClosed } from "./lifecycle";
 import { excerptOf, titleOf, countWords } from "@/lib/words";
-import { basename, isDirectChild, isHidden, isMarkdown, pathMatches } from "@/lib/paths";
+import { basename, canvasEntriesForFolder, isMarkdown, pathMatches } from "@/lib/paths";
 
 export interface Excerpt { title: string; excerpt: string; words: number }
 export type CanvasTool = "select" | "hand";
@@ -31,7 +31,7 @@ interface StructureState {
   renamePaths: (from: string, to: string) => void;
   removePaths: (path: string) => void;
   updatePiece: (path: string, patch: Partial<PieceLayout>) => void;
-  addPiece: (path: string, at?: { x: number; y: number }) => void;
+  addPiece: (path: string, at?: { x: number; y: number }, extra?: Partial<PieceLayout>) => void;
   removePiece: (path: string) => void;
   addConnection: (from: string, to: string, label?: string) => number | null;
   updateConnection: (id: number, patch: Partial<Omit<Connection, "id">>) => void;
@@ -264,11 +264,11 @@ export const useStructureStore = create<StructureState>()(
           updatePiece: (path, patch) => mutate((canvas) => canvas.pieces[path] ? {
             ...canvas, pieces: { ...canvas.pieces, [path]: { ...canvas.pieces[path], ...patch } },
           } : canvas),
-          addPiece: (path, at) => mutate((canvas) => ({
+          addPiece: (path, at, extra) => mutate((canvas) => ({
             ...canvas,
             pieces: {
               ...canvas.pieces,
-              [path]: { x: at?.x ?? 80, y: at?.y ?? 80, ...DEFAULT_PIECE, collapsed: false },
+              [path]: { x: at?.x ?? 80, y: at?.y ?? 80, ...DEFAULT_PIECE, collapsed: false, ...extra },
             },
           })),
           removePiece: (path) => mutate((canvas) => {
@@ -311,16 +311,7 @@ export const useStructureStore = create<StructureState>()(
                 if (!canvas || selectedFolder === null || !canvasDirty) break;
 
                 const tree = useProjectStore.getState().tree;
-                const markdownFiles = tree
-                  .filter((entry) => entry.kind === "File" && isMarkdown(entry.path) && !isHidden(entry.path))
-                  .map((entry) => entry.path);
-                const nonEmptyDirectories = tree
-                  .filter((entry) => entry.kind === "Dir" && !isHidden(entry.path))
-                  .filter((directory) => markdownFiles.some((path) => path.startsWith(`${directory.path}/`)))
-                  .map((entry) => entry.path);
-                const directMarkdownFiles = markdownFiles.filter((path) => isDirectChild(path, selectedFolder));
-                const directNonEmptyDirectories = nonEmptyDirectories.filter((path) => isDirectChild(path, selectedFolder));
-                const files = new Set([...directMarkdownFiles, ...directNonEmptyDirectories]);
+                const files = new Set(canvasEntriesForFolder(tree, selectedFolder));
                 const cleanCanvas = pruneMissingPieces(canvas, files);
                 if (!validCanvas(cleanCanvas)) {
                   set({ canvasDirty: true });
@@ -344,7 +335,8 @@ export const useStructureStore = create<StructureState>()(
             const filePaths = new Set(useProjectStore.getState().tree
               .filter((entry) => entry.kind === "File")
               .map((entry) => entry.path));
-            const missing = paths.filter((path) => filePaths.has(path) && !get().excerpts[path]);
+            // Only Markdown has text to excerpt; images are shown as thumbnails.
+            const missing = paths.filter((path) => isMarkdown(path) && filePaths.has(path) && !get().excerpts[path]);
             const results = await Promise.allSettled(missing.map((path) => fileApi.read(path)));
             const next: Record<string, Excerpt> = {};
             results.forEach((result, index) => {

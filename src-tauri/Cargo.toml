@@ -24,6 +24,7 @@ blake3 = "1"
 dashmap = "6"
 docx-rs = "0.4"
 git2 = "0.20"
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg"] }
 ignore = "0.4"
 notify = "8"
 notify-debouncer-full = "0.5"

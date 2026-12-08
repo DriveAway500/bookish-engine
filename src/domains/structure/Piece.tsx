@@ -1,11 +1,12 @@
 import { useDraggable } from "@dnd-kit/core";
-import { ChevronDown, FileText, Folder, MoreHorizontal } from "lucide-react";
+import { ChevronDown, EyeOff, FileText, Folder, Image as ImageIcon, MoreHorizontal } from "lucide-react";
 import type { KeyboardEvent, MouseEvent as RMouseEvent } from "react";
 import { useStructureStore, useUiConfigStore, type Excerpt, type PieceLayout } from "@/state";
 import { useFileOps, useOpenFile } from "@/hooks";
 import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrigger, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/shared/ui/menu";
 import { StatusDot } from "@/shared/ui/misc";
-import { basename } from "@/lib/paths";
+import { basename, isImage } from "@/lib/paths";
+import { ProjectImage } from "@/lib/markdown";
 import { cn } from "@/lib/utils";
 import { HEADER_H, PIECE_COLORS, cardBg, type Side } from "./geometry";
 
@@ -76,13 +77,20 @@ export function Piece({ path, isDirectory, layout, zoom, selected, excerpt, colo
     window.addEventListener("pointercancel", up);
   };
 
+  const image = !isDirectory && isImage(path);
+  const ignored = layout.ignored === true;
+  const ignoreLabel = `${ignored ? "Restore" : "Ignore"} ${isDirectory ? "directory" : "item"}`;
   const actions = [
-    ...(isDirectory ? [{ label: "Open directory canvas", run: () => onOpenDirectory(path) }] : [
+    ...(isDirectory ? [{ label: "Open directory canvas", run: () => onOpenDirectory(path) }] : image ? [
+      { label: "Open in external viewer", run: () => void ops.openInExternalEditor(path) },
+    ] : [
       { label: "Open in editor", run: () => void openFile(path) },
       { label: "Open in external editor", run: () => void ops.openInExternalEditor(path) },
       { label: "View history", run: () => void ops.viewHistory(path) },
     ]),
     { label: layout.collapsed ? "Expand" : "Collapse", run: () => update(path, { collapsed: !layout.collapsed }) },
+    // Ignoring only leaves the item out of the generated preview and export: nothing is deleted or disconnected.
+    { label: ignoreLabel, run: () => update(path, { ignored: !ignored }) },
   ];
   const setColor = (value: string | null) => useUiConfigStore.getState().setPieceColor(path, value);
   const remove = () => useStructureStore.getState().removePiece(path);
@@ -131,6 +139,7 @@ export function Piece({ path, isDirectory, layout, zoom, selected, excerpt, colo
           className={cn(
             "group absolute flex cursor-grab touch-none select-none flex-col rounded-[8px] border bg-card shadow-[0_1px_2px_rgba(40,50,40,.06)] transition-shadow duration-150 active:cursor-grabbing focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
             selected ? "z-10 border-[1.5px] border-accent shadow-[0_4px_14px_rgba(40,60,45,.14)]" : "border-border",
+            ignored && "border-dashed opacity-55",
             linkTarget && "ring-2 ring-accent",
           )}
         >
@@ -138,9 +147,10 @@ export function Piece({ path, isDirectory, layout, zoom, selected, excerpt, colo
           <div className="flex h-[38px] shrink-0 items-center gap-2 border-b border-border px-3 text-xs">
             {isDirectory
               ? <Folder size={14} className="shrink-0 text-accent" />
-              : <FileText size={13} className="shrink-0 text-accent" />}
+              : image ? <ImageIcon size={13} className="shrink-0 text-accent" /> : <FileText size={13} className="shrink-0 text-accent" />}
             <span title={path} className="truncate text-fg">{fileName}</span>
             <span className="ml-auto flex items-center gap-1.5">
+              {ignored && <span title="Ignored: left out of the preview and the export" aria-label="Ignored" className="flex items-center gap-1 text-[10px] text-muted"><EyeOff size={12} />Ignored</span>}
               {unversioned && <StatusDot tone="amber" title="Changes not yet in a version" />}
               {layout.collapsed ? (
                 <button type="button" onPointerDown={(event) => event.stopPropagation()} onClick={(event) => { event.stopPropagation(); update(path, { collapsed: false }); }} aria-label="Expand piece" className="text-muted hover:text-fg"><ChevronDown size={14} /></button>
@@ -168,6 +178,10 @@ export function Piece({ path, isDirectory, layout, zoom, selected, excerpt, colo
                   <Folder size={26} strokeWidth={1.4} />
                   <span className="text-xs">Directory canvas</span>
                   <span className="text-[10px]">Double-click to open</span>
+                </div>
+              ) : image ? (
+                <div className="flex h-full items-center justify-center">
+                  <ProjectImage path={path} alt={fileStem} className="max-h-full max-w-full rounded object-contain" />
                 </div>
               ) : (<>
               {showDocumentTitle && <h3 className={cn("font-serif font-medium leading-snug", compact ? "text-[26px]" : "text-[21px]")}>{documentTitle}</h3>}

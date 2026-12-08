@@ -8,6 +8,7 @@ export { useConflictResolution } from "./useConflictResolution";
 export { useProjectPicker } from "./useProjectPicker";
 export { useFileOps } from "./useFileOps";
 export { useCanvasActions } from "./useCanvasActions";
+export { useImport } from "./useImport";
 export { usePanelSizes } from "./usePanelSizes";
 export { useParallelVersion } from "./useParallelVersion";
 export { useRestoreVersion } from "./useRestoreVersion";

@@ -101,6 +101,7 @@ mod tests {
             w: 100.0,
             h: 50.0,
             collapsed: false,
+            ignored: false,
         }
     }
 

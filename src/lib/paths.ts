@@ -2,6 +2,10 @@ export const basename = (p: string) => p.slice(p.lastIndexOf("/") + 1);
 export const dirname = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 export const join = (...parts: string[]) => parts.filter(Boolean).join("/").replace(/\/+/g, "/");
 export const isMarkdown = (p: string) => /\.md$/i.test(p);
+/** Images the Canvas supports. A GIF is always handled as a static image. */
+export const isImage = (p: string) => /\.(png|jpe?g|webp|gif)$/i.test(p);
+/** Files that are Canvas items: Markdown documents and images. */
+export const isCanvasFile = (p: string) => isMarkdown(p) || isImage(p);
 export const isHidden = (p: string) => p.split("/").some((s) => s.startsWith("."));
 export const stripExt = (p: string) => p.replace(/\.[^./]+$/, "");
 export const segments = (p: string) => p.split("/").filter(Boolean);
@@ -29,14 +33,34 @@ export const canvasFilePath = (folder: string) =>
 
 export const isAppPath = (path: string) => path === APP_DIR || path.startsWith(`${APP_DIR}/`);
 
-/** Folders that can be shown as a canvas: the project root plus every visible folder holding Markdown. */
-export function canvasFolders(tree: { kind: string; path: string }[]): string[] {
-  const markdown = tree.filter((e) => e.kind === "File" && isMarkdown(e.path) && !isHidden(e.path)).map((e) => e.path);
+type TreeEntry = { kind: string; path: string };
+
+/** Folders that can be shown as a canvas: the project root plus every visible folder holding Canvas files. */
+export function canvasFolders(tree: TreeEntry[]): string[] {
+  const files = tree.filter((e) => e.kind === "File" && isCanvasFile(e.path) && !isHidden(e.path)).map((e) => e.path);
   const dirs = tree
-    .filter((e) => e.kind === "Dir" && !isHidden(e.path) && markdown.some((m) => m.startsWith(`${e.path}/`)))
+    .filter((e) => e.kind === "Dir" && !isHidden(e.path) && files.some((m) => m.startsWith(`${e.path}/`)))
     .map((e) => e.path)
     .sort((a, b) => a.localeCompare(b));
-  return markdown.length > 0 ? ["", ...dirs] : dirs;
+  return files.length > 0 ? ["", ...dirs] : dirs;
+}
+
+/** Canvas files (Markdown, images) and directories holding any, directly inside `folder`. */
+export function canvasEntriesForFolder(tree: TreeEntry[], folder: string): string[] {
+  const files = tree
+    .filter((entry) => entry.kind === "File" && isCanvasFile(entry.path) && !isHidden(entry.path))
+    .map((entry) => entry.path);
+  const fileSet = new Set(files);
+  const directories = new Set(
+    tree
+      .filter((entry) => entry.kind === "Dir" && !isHidden(entry.path))
+      .filter((entry) => files.some((path) => path.startsWith(`${entry.path}/`)))
+      .map((entry) => entry.path),
+  );
+  return tree
+    .filter((entry) => isDirectChild(entry.path, folder))
+    .filter((entry) => (entry.kind === "File" ? fileSet.has(entry.path) : directories.has(entry.path)))
+    .map((entry) => entry.path);
 }
 
 export const pathMatches = (path: string, parent: string) =>

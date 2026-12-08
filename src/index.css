@@ -40,3 +40,33 @@ button { font: inherit; }
 .cm-editor { height: 100%; background: transparent; }
 .cm-editor.cm-focused { outline: none; }
 .cm-scroller { font-family: "Lora Variable", Georgia, serif; }
+
+/* ---- Markdown preview ------------------------------------------------------------------------
+   Off-screen top-level blocks skip layout and paint; `auto` remembers the real height once seen.
+   Blockquotes, headings and rules are left out: their margins must keep collapsing with the
+   neighbours exactly as before. */
+.md-root > :is(p, ul, ol, pre, div) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 4.5em;
+}
+
+/* ---- Code syntax colours: follow the light/dark theme -------------------------------------- */
+:root {
+  --tok-comment: #7b857c; --tok-keyword: #9a4f63; --tok-string: #3e6b4a; --tok-number: #a0622a;
+  --tok-fn: #2f6a8f; --tok-type: #7a5a1a; --tok-prop: #3d6e7a; --tok-punct: #6c746d;
+}
+.dark {
+  --tok-comment: #7d867e; --tok-keyword: #d68ca0; --tok-string: #9cc7a6; --tok-number: #d4a560;
+  --tok-fn: #7fa0d4; --tok-type: #d9b86a; --tok-prop: #8cc0c8; --tok-punct: #97a098;
+}
+.md-root pre .tok-comment { color: var(--tok-comment); font-style: italic; }
+.md-root pre :is(.tok-keyword, .tok-operator.tok-keyword, .tok-meta, .tok-macroName, .tok-namespace) { color: var(--tok-keyword); }
+.md-root pre :is(.tok-string, .tok-string2, .tok-inserted, .tok-url) { color: var(--tok-string); }
+.md-root pre :is(.tok-number, .tok-atom, .tok-bool, .tok-literal) { color: var(--tok-number); }
+.md-root pre :is(.tok-variableName2, .tok-link, .tok-labelName) { color: var(--tok-fn); }
+.md-root pre :is(.tok-typeName, .tok-className) { color: var(--tok-type); }
+.md-root pre .tok-propertyName { color: var(--tok-prop); }
+.md-root pre :is(.tok-operator, .tok-punctuation) { color: var(--tok-punct); }
+.md-root pre .tok-deleted, .md-root pre .tok-invalid { color: var(--danger); }
+.md-root pre .tok-heading, .md-root pre .tok-strong { font-weight: 600; }
+.md-root pre .tok-emphasis { font-style: italic; }

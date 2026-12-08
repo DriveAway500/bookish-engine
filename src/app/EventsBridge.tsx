@@ -1,4 +1,6 @@
 import { useEffect } from "react";
+import { isImage } from "@/lib/paths";
+import { invalidateAsset } from "@/lib/markdown";
 import { toast } from "sonner";
 import { listenBackendEvents } from "@/backend";
 import {
@@ -32,6 +34,7 @@ export function EventsBridge() {
         const structure = useStructureStore.getState();
         const book = useBookStore.getState();
         editor.onExternalChange(event.path, event.kind);
+        if (isImage(event.path)) invalidateAsset(event.path); // a changed image is read again by the preview
 
         if (event.kind === "Removed" && event.path !== BOOK_FILE && event.path !== canvasFilePath(structure.selectedFolder ?? "")) {
           structure.removePaths(event.path);

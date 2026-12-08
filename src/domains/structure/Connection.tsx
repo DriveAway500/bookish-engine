@@ -28,10 +28,11 @@ export function ConnectionArrow({
   selected,
   overridden = false,
   overrideReason,
+  muted = false,
   onSelect,
   onEdit,
   zoom,
-}: Pick<Props, "conn" | "a" | "b" | "styleKey" | "selected" | "overridden" | "overrideReason" | "onSelect" | "onEdit"> & { zoom: number }) {
+}: Pick<Props, "conn" | "a" | "b" | "styleKey" | "selected" | "overridden" | "overrideReason" | "onSelect" | "onEdit"> & { zoom: number; /** An endpoint is ignored: the arrow no longer affects the document. */ muted?: boolean }) {
   const st = useUiConfigStore((s) => s.connStyles[styleKey]);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
@@ -68,11 +69,13 @@ export function ConnectionArrow({
           onDoubleClick={(event) => { event.stopPropagation(); onSelect(conn.id); onEdit(conn.id); }}
           onPointerEnter={() => setHovered(true)}
           onPointerLeave={() => setHovered(false)}
+          opacity={muted && !active ? 0.35 : 1}
           className="outline-none focus-visible:opacity-100"
         >
+          {muted && <title>One end is ignored: this arrow does not affect the generated document</title>}
           {overridden && <title>{overrideDescription}</title>}
           <path d={l.d} fill="none" stroke="transparent" strokeWidth={14} className="pointer-events-auto cursor-pointer" onClick={(event) => { event.stopPropagation(); onSelect(conn.id); }} />
-          <path d={l.d} fill="none" stroke={stroke} strokeWidth={overridden ? (active ? 2.8 : 2.4) : active ? 2 : 1.5} strokeDasharray={st?.dashed ? "6 5" : undefined} opacity={active || overridden ? 1 : 0.75} />
+          <path d={l.d} fill="none" stroke={stroke} strokeWidth={overridden ? (active ? 2.8 : 2.4) : active ? 2 : 1.5} strokeDasharray={st?.dashed || muted ? "6 5" : undefined} opacity={active || overridden ? 1 : 0.75} />
           <path d={head} fill="none" stroke={stroke} strokeWidth={overridden ? (active ? 2.8 : 2.4) : active ? 2 : 1.5} strokeLinecap="round" opacity={active || overridden ? 1 : 0.85} />
         </g>
       </ContextTrigger>

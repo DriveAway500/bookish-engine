@@ -268,6 +268,24 @@ impl State {
                     }
                 }
             }
+            PersistCommand::WriteNew { path, bytes } => {
+                self.process_all().await;
+                let abs = path.resolve(&self.root);
+                let root = self.root.clone();
+                let res = self
+                    .blocking(move |io| {
+                        io.ensure_within_root(&root, &abs)?;
+                        if io.exists(&abs) {
+                            return Err(MosaicError::AlreadyExists { path: abs });
+                        }
+                        io.write_atomic(&abs, &bytes)
+                    })
+                    .await
+                    .and_then(|r| r);
+                if let Err(e) = res {
+                    self.report(Some(path), PersistErrorKind::OperationFailed, e);
+                }
+            }
             PersistCommand::CreateDir { path } => {
                 self.process_all().await;
                 let abs = path.resolve(&self.root);
@@ -720,6 +738,43 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(f.dir.path().join("b.md")).expect("r"),
             "2"
+        );
+    }
+
+    #[tokio::test]
+    async fn write_new_writes_bytes_in_order_and_never_overwrites() {
+        let f = fixture(opts(10, 50), 0);
+        f.tx.send(PersistCommand::CreateDir { path: p("book") })
+            .await
+            .expect("send");
+        let bytes = Arc::new(vec![0x89, b'P', b'N', b'G', 0, 255]);
+        f.tx.send(PersistCommand::WriteNew {
+            path: p("book/pic.png"),
+            bytes: bytes.clone(),
+        })
+        .await
+        .expect("send");
+        f.worker.flush().await.expect("flush");
+        assert_eq!(
+            std::fs::read(f.dir.path().join("book/pic.png")).expect("r"),
+            *bytes
+        );
+
+        // The same path again is an error and the file is untouched.
+        f.tx.send(PersistCommand::WriteNew {
+            path: p("book/pic.png"),
+            bytes: Arc::new(vec![1, 2, 3]),
+        })
+        .await
+        .expect("send");
+        assert!(f.worker.flush().await.is_err());
+        assert_eq!(
+            std::fs::read(f.dir.path().join("book/pic.png")).expect("r"),
+            *bytes
+        );
+        assert_eq!(
+            f.rec.errors.lock()[0].kind,
+            PersistErrorKind::OperationFailed
         );
     }
 

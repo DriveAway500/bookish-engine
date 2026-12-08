@@ -126,7 +126,10 @@ mod tests {
             canvas_file(&p("novel/part 1")).expect("nested"),
             p(".mosaicplus/canvases/novel/part 1/.canvas.json")
         );
-        assert_eq!(canvas_dir(&p("a")).expect("dir"), p(".mosaicplus/canvases/a"));
+        assert_eq!(
+            canvas_dir(&p("a")).expect("dir"),
+            p(".mosaicplus/canvases/a")
+        );
         assert_eq!(
             canvas_dir(&ProjectPath::root()).expect("root dir"),
             p(".mosaicplus/canvases")
@@ -167,6 +170,9 @@ mod tests {
     fn hidden_folders_have_no_canvas() {
         assert!(canvas_file(&p(".hidden")).is_err());
         assert!(canvas_file(&p("a/.hidden/b")).is_err());
-        assert_eq!(canvas_folder(&p(".mosaicplus/canvases/.x/.canvas.json")), None);
+        assert_eq!(
+            canvas_folder(&p(".mosaicplus/canvases/.x/.canvas.json")),
+            None
+        );
     }
 }

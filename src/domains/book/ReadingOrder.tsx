@@ -1,8 +1,8 @@
-import { FileText } from "lucide-react";
+import { FileText, Image as ImageIcon } from "lucide-react";
 import { useBookStore, useEditorStore, type ExportWarning } from "@/state";
 import { useOpenFile, useUnversioned } from "@/hooks";
 import { StatusDot } from "@/shared/ui/misc";
-import { basename, dirname } from "@/lib/paths";
+import { basename, dirname, isImage } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 
 export function ReadingOrder() {
@@ -25,7 +25,7 @@ export function ReadingOrder() {
         {order.length === 0 && <p className="px-3 py-6 text-center text-muted">{loading ? "Generating reading order…" : "No Markdown pieces in this graph."}</p>}
       </div>
       <div className="shrink-0 px-4 pb-4 pt-2 text-[11px] text-muted">
-        <p>{order.length} document occurrence{order.length === 1 ? "" : "s"} in manuscript</p>
+        <p>{order.length} item occurrence{order.length === 1 ? "" : "s"} in manuscript</p>
       </div>
     </aside>
   );
@@ -40,10 +40,35 @@ function warningLabel(warning: ExportWarning): string {
     case "missing_document": return `${basename(warning.path)} is missing and was skipped.`;
     case "skipped_non_markdown": return `${basename(warning.path)} is not Markdown and was skipped.`;
     case "empty_canvas": return "This canvas has no readable Markdown pieces.";
+    case "missing_image": return `${basename(warning.path)} is missing or not a valid image and was skipped.`;
+    case "unresolved_image": return `${basename(warning.path)} references an image that was not found: ${warning.reference}.`;
+    case "asset_overwritten": return `${warning.file_name} replaced a different file in the output folder.`;
+    case "image_not_embedded": return `${basename(warning.path)} could not be embedded in the Word document.`;
   }
 }
 
+function ImageRow({ path, index }: { path: string; index: number }) {
+  const section = dirname(path).split("/").pop()?.replace(/-/g, " ") || "project";
+  return (
+    <li>
+      <div className="flex items-start gap-2 rounded-card px-2 py-2">
+        <ImageIcon size={13} className="mt-1 shrink-0 text-faint" />
+        <span className="mt-0.5 w-5 shrink-0 font-mono text-[10px] text-faint">{String(index + 1).padStart(2, "0")}</span>
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-[13px] font-semibold">{basename(path)}</span>
+          <span className="block truncate text-[10.5px] text-muted">{section} · image</span>
+        </span>
+      </div>
+    </li>
+  );
+}
+
 function Row({ path, index }: { path: string; index: number }) {
+  if (isImage(path)) return <ImageRow path={path} index={index} />;
+  return <DocRow path={path} index={index} />;
+}
+
+function DocRow({ path, index }: { path: string; index: number }) {
   const doc = useBookStore((s) => s.docs[path]);
   const active = useEditorStore((s) => s.tabs.find((t) => t.id === s.activeTabId)?.path === path);
   const unversioned = useUnversioned().has(path);

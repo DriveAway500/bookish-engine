@@ -182,6 +182,49 @@ impl ProjectState {
         self.create_file_with(path, String::new())
     }
 
+    /// Creates a document with exactly `content` (BOM, line endings and all).
+    /// Used by Markdown import. Same errors as [`ProjectState::create_file`].
+    pub fn create_file_with_content(
+        &self,
+        path: &ProjectPath,
+        content: String,
+    ) -> MosaicResult<()> {
+        not_app_path(path)?;
+        self.create_file_with(path, content)
+    }
+
+    /// Registers a new binary file (an imported image) and queues it for
+    /// writing. The file never overwrites anything: `AlreadyExists` if the path
+    /// is taken, `NotFound` if the parent folder is missing. Binary files are
+    /// not loaded into memory; they live in the tree and on disk only.
+    pub fn add_binary_file(&self, path: &ProjectPath, bytes: Vec<u8>) -> MosaicResult<()> {
+        not_root(path)?;
+        not_app_path(path)?;
+        if self.contains(path) {
+            return Err(MosaicError::AlreadyExists {
+                path: path.as_path().to_path_buf(),
+            });
+        }
+        if !self.parent_exists(path) {
+            return Err(MosaicError::not_found(
+                path.parent_folder()
+                    .unwrap_or_else(ProjectPath::root)
+                    .as_path(),
+            ));
+        }
+        self.tree_upsert(DirEntry {
+            path: path.clone(),
+            kind: EntryKind::File,
+            size: bytes.len() as u64,
+            modified: SystemTime::now(),
+        });
+        self.emit(DomainEvent::TreeChanged);
+        self.send_structural(PersistCommand::WriteNew {
+            path: path.clone(),
+            bytes: Arc::new(bytes),
+        })
+    }
+
     fn create_file_with(&self, path: &ProjectPath, content: String) -> MosaicResult<()> {
         not_root(path)?;
         if self.contains(path) {

@@ -52,6 +52,9 @@ pub const COMMAND_NAMES: &[&str] = &[
     "git_pull",
     "export_markdown",
     "export_docx",
+    "import_images",
+    "import_markdown",
+    "asset_read",
 ];
 
 /// Registers every command on the builder.
@@ -93,6 +96,9 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         commands::git::git_pull,
         commands::export::export_markdown,
         commands::export::export_docx,
+        commands::assets::import_images,
+        commands::assets::import_markdown,
+        commands::assets::asset_read,
     ])
 }
 

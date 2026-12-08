@@ -6,7 +6,7 @@ import { canvasApi, exportApi, fileApi, MosaicBackendError } from "@/backend";
 import type { ExportReport, ExportWarning } from "./types";
 import { useNoticesStore } from "./notices";
 import { onBeforeProjectClose, onProjectClosed } from "./lifecycle";
-import { basename, pathMatches, BOOK_FILE } from "@/lib/paths";
+import { basename, isImage, pathMatches, BOOK_FILE } from "@/lib/paths";
 import { countWords, titleOf } from "@/lib/words";
 import { useStructureStore } from "./structure";
 
@@ -199,7 +199,8 @@ export const useBookStore = create<BookState>()(
         toggleOriginLabels: () => set((s) => ({ originLabels: !s.originLabels })),
 
         loadDocs: async (paths) => {
-          const missing = [...new Set(paths.filter((p) => !get().docs[p]))];
+          // Images have no text to load: the preview reads their bytes when they scroll into view.
+          const missing = [...new Set(paths.filter((p) => !isImage(p) && !get().docs[p]))];
           const res = await Promise.allSettled(missing.map((p) => fileApi.read(p)));
           const next: Record<string, BookDoc> = {};
           res.forEach((r, i) => {
@@ -221,8 +222,12 @@ export const useBookStore = create<BookState>()(
             await flushPersist();
             const opts = { source: { type: "folder" as const, folder: sourceFolder }, ordering: "reading_flow" as const, include_toc: includeToc, number_chapters: numberChapters, output };
             const report = format === "markdown" ? await exportApi.markdown(opts) : await exportApi.docx(opts);
+            const parts = [
+              report.assets > 0 ? `${report.assets} image${report.assets === 1 ? "" : "s"} saved next to it` : null,
+              report.warnings.length ? `${report.warnings.length} warning${report.warnings.length === 1 ? "" : "s"}` : null,
+            ].filter(Boolean);
             toast.success(`Exported ${report.documents} file${report.documents === 1 ? "" : "s"}`, {
-              description: report.warnings.length ? `${report.warnings.length} warning${report.warnings.length === 1 ? "" : "s"}` : undefined,
+              description: parts.length ? parts.join(" · ") : undefined,
             });
             return report;
           } catch (e) { useNoticesStore.getState().report(e, "export"); return null; }

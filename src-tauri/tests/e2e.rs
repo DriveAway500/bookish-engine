@@ -91,6 +91,7 @@ async fn author_journey() {
         w: 320.0,
         h: 240.0,
         collapsed: false,
+        ignored: false,
     };
     let mut meta = CanvasMeta::new(p("chapters"));
     meta.pieces.insert(p("chapters/one.md"), layout(900.0));
@@ -187,9 +188,14 @@ async fn author_journey() {
     // 7. renaming the canvas folder keeps the canvas (its mirror in .mosaicplus follows)
     st.rename(&p("chapters"), &p("story")).expect("rename");
     project.flush().await.expect("flush rename");
-    assert!(book.join(".mosaicplus/canvases/story/.canvas.json").is_file());
+    assert!(book
+        .join(".mosaicplus/canvases/story/.canvas.json")
+        .is_file());
     assert!(!book.join(".mosaicplus/canvases/chapters").exists());
-    assert!(!book.join("story/story.json").exists(), "nothing but the app folder holds canvas files");
+    assert!(
+        !book.join("story/story.json").exists(),
+        "nothing but the app folder holds canvas files"
+    );
     assert!(!book.join("chapters").exists());
     let moved = st.load_canvas(&p("story")).expect("canvas after rename");
     assert!(moved.pieces.contains_key(&p("story/one.md")));

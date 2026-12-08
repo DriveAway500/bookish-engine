@@ -31,6 +31,11 @@ export interface PieceLayout {
   w: number;
   h: number;
   collapsed: boolean;
+  /**
+   * Excluded from every generated document (preview, reading order, export).
+   * Absent in files written before the flag existed; treat as `false`.
+   */
+  ignored?: boolean;
 }
 
 export interface Connection {
@@ -158,7 +163,11 @@ export type ExportWarning =
   | { kind: "cycle_broken"; path: ProjectPath }
   | { kind: "branch"; path: ProjectPath; targets: ProjectPath[] }
   | { kind: "merge"; path: ProjectPath; sources: ProjectPath[] }
-  | { kind: "disconnected_components"; roots: ProjectPath[] };
+  | { kind: "disconnected_components"; roots: ProjectPath[] }
+  | { kind: "missing_image"; path: ProjectPath }
+  | { kind: "unresolved_image"; path: ProjectPath; reference: string }
+  | { kind: "asset_overwritten"; file_name: string }
+  | { kind: "image_not_embedded"; path: ProjectPath };
 
 export type EdgeResolutionStatus = "respected" | "overridden";
 
@@ -175,9 +184,37 @@ export interface ReadingOrderReport {
 }
 
 export interface ExportReport {
+  /** Markdown documents written. */
   documents: number;
+  /** Image files written next to the Markdown output. */
+  assets: number;
   total_bytes: number;
   warnings: ExportWarning[];
+}
+
+export type ImportKind = "image" | "markdown" | "asset";
+
+export interface ImportedFile {
+  source: string;
+  path: ProjectPath;
+  kind: ImportKind;
+}
+
+export interface ImportSkip {
+  source: string;
+  reason: string;
+}
+
+export interface UnresolvedReference {
+  document: ProjectPath;
+  reference: string;
+}
+
+export interface ImportReport {
+  imported: ImportedFile[];
+  skipped: ImportSkip[];
+  unresolved: UnresolvedReference[];
+  rewritten_references: number;
 }
 
 export interface ReconcileReport {

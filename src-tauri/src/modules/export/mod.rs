@@ -1,6 +1,7 @@
 //! Read-only export of pieces to Markdown or DOCX. Reads from the store so
 //! unsaved edits are included; writes only the requested output file.
 
+mod bundle;
 mod docx;
 mod markdown;
 mod order;
@@ -9,6 +10,7 @@ use std::path::{Component, PathBuf};
 
 use serde::Serialize;
 
+use crate::modules::assets::is_image_path;
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::fs;
 use crate::modules::paths::ProjectPath;
@@ -104,6 +106,30 @@ pub enum ExportWarning {
         /// Connected predecessor pieces.
         sources: Vec<ProjectPath>,
     },
+    /// A canvas image is missing from the project or is not a valid image.
+    MissingImage {
+        /// The image.
+        path: ProjectPath,
+    },
+    /// A document references a local image that does not exist in the project.
+    /// The reference is left as written.
+    UnresolvedImage {
+        /// The document holding the reference.
+        path: ProjectPath,
+        /// The reference as written.
+        reference: String,
+    },
+    /// An exported image replaced a different file of the same name in the
+    /// output folder.
+    AssetOverwritten {
+        /// Name of the replaced file.
+        file_name: String,
+    },
+    /// A DOCX export could not embed this image (for example WebP).
+    ImageNotEmbedded {
+        /// The image.
+        path: ProjectPath,
+    },
     /// The connected canvas contains multiple weakly connected components.
     DisconnectedComponents {
         /// One representative piece from each component.
@@ -146,8 +172,10 @@ pub struct ReadingOrderReport {
 /// Summary of a finished export.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExportReport {
-    /// Documents written.
+    /// Markdown documents written.
     pub documents: usize,
+    /// Image files written next to the Markdown output (Markdown format only).
+    pub assets: usize,
     /// Size of the output file.
     pub total_bytes: u64,
     /// Problems found.
@@ -173,25 +201,55 @@ pub fn export(state: &ProjectState, opts: &ExportOptions) -> MosaicResult<Export
         return Err(export_err("output cannot be inside .git"));
     }
     let (order, mut warnings) = resolve_order(state, &opts.source, opts.ordering)?;
-    let mut docs: Vec<(ProjectPath, String)> = Vec::with_capacity(order.len());
+    let mut plan = bundle::AssetPlan::new(state);
+    let mut blocks: Vec<markdown::Doc> = Vec::with_capacity(order.len());
     for path in order {
+        if is_image_path(&path) {
+            match plan.image_markdown(&path) {
+                Some(md) => blocks.push(markdown::Doc::Image(path, md)),
+                None => warnings.push(ExportWarning::MissingImage { path }),
+            }
+            continue;
+        }
         match state.read_file(&path) {
-            Some(content) => docs.push((path, content)),
+            Some(content) => {
+                let content = match opts.format {
+                    ExportFormat::Markdown => plan.rewrite_doc(&path, &content, &mut warnings),
+                    ExportFormat::Docx => content,
+                };
+                blocks.push(markdown::Doc::Text(path, content));
+            }
             None => warnings.push(ExportWarning::MissingDocument { path }),
         }
     }
-    if docs.is_empty() {
+    if blocks.is_empty() {
         return Err(export_err("there are no documents to export"));
     }
+    let documents = blocks
+        .iter()
+        .filter(|b| matches!(b, markdown::Doc::Text(..)))
+        .count();
+    let mut assets = 0;
     let bytes = match opts.format {
         ExportFormat::Markdown => {
-            markdown::render(&docs, opts.include_toc, opts.number_chapters).into_bytes()
+            if let Some(dir) = opts.output.parent().filter(|_| plan.len() > 0) {
+                // Images first: if one fails, no Markdown that points at it is written.
+                assets = plan.write_to(dir, &mut warnings)?;
+            }
+            markdown::render_docs(&blocks, opts.include_toc, opts.number_chapters).into_bytes()
         }
-        ExportFormat::Docx => docx::render(&docs, opts.include_toc, opts.number_chapters)?,
+        ExportFormat::Docx => docx::render(
+            &blocks,
+            opts.include_toc,
+            opts.number_chapters,
+            &plan,
+            &mut warnings,
+        )?,
     };
     fs::write_atomic(&opts.output, &bytes)?;
     Ok(ExportReport {
-        documents: docs.len(),
+        documents,
+        assets,
         total_bytes: bytes.len() as u64,
         warnings,
     })

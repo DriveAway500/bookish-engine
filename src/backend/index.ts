@@ -1,4 +1,4 @@
-export { backend, projectApi, fileApi, canvasApi, gitApi, exportApi } from "./commands";
+export { backend, projectApi, fileApi, canvasApi, gitApi, exportApi, assetApi } from "./commands";
 export { invokeBackend } from "./invoke";
 export { listenBackendEvents, onBackendEvent } from "./events";
 export type { BackendEventHandlers } from "./events";

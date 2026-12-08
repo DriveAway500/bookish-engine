@@ -14,6 +14,7 @@ import type {
   LineRange,
   ConflictResolution,
   FileDto,
+  ImportReport,
   ProjectInfo,
   ProjectPath,
   RecentProject,
@@ -194,6 +195,24 @@ export const exportApi = {
   },
 };
 
+/** Importing external files and reading project images. */
+export const assetApi = {
+  /** Copies image files (absolute paths) into the project folder. */
+  importImages(folder: ProjectPath, sources: string[]): Promise<ImportReport> {
+    return invokeBackend("import_images", { folder, sources });
+  },
+
+  /** Copies Markdown files (and the local images they use) into the folder. */
+  importMarkdown(folder: ProjectPath, sources: string[]): Promise<ImportReport> {
+    return invokeBackend("import_markdown", { folder, sources });
+  },
+
+  /** Raw bytes of a project image as the preview shows it (GIF → static PNG). */
+  read(path: ProjectPath): Promise<ArrayBuffer> {
+    return invokeBackend("asset_read", { path });
+  },
+};
+
 /** Namespaced API surface intended to be imported by React components/hooks. */
 export const backend = {
   project: projectApi,
@@ -201,4 +220,5 @@ export const backend = {
   canvas: canvasApi,
   git: gitApi,
   export: exportApi,
+  assets: assetApi,
 } as const;

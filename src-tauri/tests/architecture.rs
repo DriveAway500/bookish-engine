@@ -38,25 +38,30 @@ fn modules_dir() -> PathBuf {
 }
 
 fn allowed() -> BTreeMap<&'static str, BTreeSet<&'static str>> {
-    let m: [(&str, &[&str]); 10] = [
+    let m: [(&str, &[&str]); 11] = [
         ("error", &[]),
+        ("assets", &["error", "paths"]),
         ("paths", &["error"]),
         ("fs", &["error", "paths"]),
         ("canvas", &["error", "paths"]),
         ("persist", &["error", "fs", "paths"]),
         ("store", &["error", "paths", "fs", "canvas", "persist"]),
         ("git", &["error", "paths", "canvas"]),
-        ("export", &["error", "paths", "fs", "canvas", "store"]),
+        (
+            "export",
+            &["error", "paths", "fs", "canvas", "store", "assets"],
+        ),
         (
             "project",
             &[
-                "error", "paths", "fs", "canvas", "persist", "store", "git", "export",
+                "error", "paths", "fs", "canvas", "persist", "store", "git", "export", "assets",
             ],
         ),
         (
             "ipc",
             &[
                 "error", "paths", "fs", "canvas", "persist", "store", "git", "export", "project",
+                "assets",
             ],
         ),
     ];

@@ -256,6 +256,7 @@ fn canvas_fixture(f: &Fx) {
         w: 10.0,
         h: 10.0,
         collapsed: false,
+        ignored: false,
     };
     m.pieces.insert(p("chars/john.md"), lay);
     m.pieces.insert(p("chars/anna.md"), lay);
@@ -265,8 +266,14 @@ fn canvas_fixture(f: &Fx) {
 
 /// Where the canvas of `folder` lives (empty = project root).
 fn canvas_path(folder: &str) -> String {
-    let folder = if folder.is_empty() { ProjectPath::root() } else { p(folder) };
-    layout::canvas_file(&folder).expect("canvas file").to_string()
+    let folder = if folder.is_empty() {
+        ProjectPath::root()
+    } else {
+        p(folder)
+    };
+    layout::canvas_file(&folder)
+        .expect("canvas file")
+        .to_string()
 }
 
 #[test]
@@ -706,6 +713,7 @@ fn save_canvas_rules() {
         w: 10.0,
         h: 10.0,
         collapsed: false,
+        ignored: false,
     };
     let mut m = CanvasMeta::new(p("c"));
     m.pieces.insert(p("c/ghost.md"), lay);
@@ -723,7 +731,9 @@ fn save_canvas_rules() {
     f.events();
     f.st.save_canvas(&p("c"), m.clone()).expect("save");
     let cmds = f.commands();
-    assert!(matches!(&cmds[..], [PersistCommand::Write { path, .. }] if *path == p(&canvas_path("c"))));
+    assert!(
+        matches!(&cmds[..], [PersistCommand::Write { path, .. }] if *path == p(&canvas_path("c")))
+    );
     assert!(
         f.events().contains(&DomainEvent::TreeChanged),
         "metadata file is new"
@@ -762,9 +772,9 @@ fn create_canvas_makes_folder_and_metadata() {
     assert!(meta.pieces.is_empty());
     let cmds = f.commands();
     assert!(matches!(cmds[0], PersistCommand::CreateDir { .. }));
-    assert!(cmds
-        .iter()
-        .any(|c| matches!(c, PersistCommand::Write { path, .. } if *path == p(&canvas_path("book")))));
+    assert!(cmds.iter().any(
+        |c| matches!(c, PersistCommand::Write { path, .. } if *path == p(&canvas_path("book")))
+    ));
     assert!(matches!(
         f.st.create_canvas(&p("book")),
         Err(MosaicError::AlreadyExists { .. })
@@ -857,7 +867,10 @@ fn book_json_is_loaded_edited_and_saved_in_the_app_folder() {
     let mut f = fx();
     let book = ".mosaicplus/book.json";
     f.seed(book, r#"{"version":1}"#);
-    assert_eq!(f.st.read_file(&p(book)).as_deref(), Some(r#"{"version":1}"#));
+    assert_eq!(
+        f.st.read_file(&p(book)).as_deref(),
+        Some(r#"{"version":1}"#)
+    );
     f.st.write_file(&p(book), r#"{"version":1,"readingOrder":[]}"#.into())
         .expect("write");
     assert!(matches!(&f.commands()[..], [PersistCommand::Write { path, .. }] if *path == p(book)));
@@ -877,7 +890,11 @@ fn the_app_folder_is_hidden_from_the_author_tree() {
     f.seed(&canvas_path("chars"), "{}");
     let all: Vec<String> = f.st.tree().iter().map(|d| d.path.to_string()).collect();
     assert_eq!(all, ["a.md"]);
-    assert!(f.st.list_dir(&ProjectPath::root()).iter().all(|d| d.path.to_string() == "a.md"));
+    assert!(f
+        .st
+        .list_dir(&ProjectPath::root())
+        .iter()
+        .all(|d| d.path.to_string() == "a.md"));
     // ...but its files are still readable by path
     assert!(f.st.read_file(&layout::book_file()).is_some());
 }
@@ -887,11 +904,24 @@ fn authors_cannot_touch_the_app_folder() {
     let f = fx();
     f.seed(".mosaicplus/book.json", "{}");
     f.seed("a.md", "a");
-    for bad in [".mosaicplus", ".mosaicplus/book.json", ".mosaicplus/canvases"] {
+    for bad in [
+        ".mosaicplus",
+        ".mosaicplus/book.json",
+        ".mosaicplus/canvases",
+    ] {
         assert!(f.st.delete(&p(bad)).is_err(), "delete {bad}");
-        assert!(f.st.create_dir(&p(&format!("{bad}/x"))).is_err(), "mkdir {bad}");
-        assert!(f.st.rename(&p(bad), &p("moved")).is_err(), "rename from {bad}");
-        assert!(f.st.rename(&p("a.md"), &p(&format!("{bad}/a.md"))).is_err(), "rename into {bad}");
+        assert!(
+            f.st.create_dir(&p(&format!("{bad}/x"))).is_err(),
+            "mkdir {bad}"
+        );
+        assert!(
+            f.st.rename(&p(bad), &p("moved")).is_err(),
+            "rename from {bad}"
+        );
+        assert!(
+            f.st.rename(&p("a.md"), &p(&format!("{bad}/a.md"))).is_err(),
+            "rename into {bad}"
+        );
     }
     assert!(f.st.read_file(&layout::book_file()).is_some());
 }
@@ -902,13 +932,28 @@ fn the_project_root_has_a_canvas_like_any_folder() {
     f.seed("a.md", "a");
     f.seed("notes/b.md", "b");
     let root = ProjectPath::root();
-    assert!(matches!(f.st.load_canvas(&root), Err(MosaicError::NotFound { .. })));
+    assert!(matches!(
+        f.st.load_canvas(&root),
+        Err(MosaicError::NotFound { .. })
+    ));
 
-    let lay = PieceLayout { x: 1.0, y: 2.0, w: 10.0, h: 10.0, collapsed: false };
+    let lay = PieceLayout {
+        x: 1.0,
+        y: 2.0,
+        w: 10.0,
+        h: 10.0,
+        collapsed: false,
+        ignored: false,
+    };
     let mut meta = CanvasMeta::new(root.clone());
     meta.pieces.insert(p("a.md"), lay);
     meta.pieces.insert(p("notes"), lay);
-    meta.connections.push(Connection { id: 1, from: p("a.md"), to: p("notes"), label: "x".into() });
+    meta.connections.push(Connection {
+        id: 1,
+        from: p("a.md"),
+        to: p("notes"),
+        label: "x".into(),
+    });
     f.st.save_canvas(&root, meta).expect("save root canvas");
     assert!(matches!(&f.commands()[..],
         [PersistCommand::Write { path, .. }] if *path == p(".mosaicplus/canvases/.canvas.json")));
@@ -917,18 +962,26 @@ fn the_project_root_has_a_canvas_like_any_folder() {
     assert_eq!(back.pieces.len(), 2);
     assert_eq!(back.connections.len(), 1);
     let json = f.st.read_file(&p(&canvas_path(""))).expect("json");
-    assert!(json.contains("\"a.md\"") && !json.contains(".mosaicplus"), "paths are root-relative");
+    assert!(
+        json.contains("\"a.md\"") && !json.contains(".mosaicplus"),
+        "paths are root-relative"
+    );
 
     // pieces that do not exist are still rejected
     let mut bad = CanvasMeta::new(root.clone());
     bad.pieces.insert(p("ghost.md"), lay);
-    assert!(matches!(f.st.save_canvas(&root, bad), Err(MosaicError::InvalidMetadata { .. })));
+    assert!(matches!(
+        f.st.save_canvas(&root, bad),
+        Err(MosaicError::InvalidMetadata { .. })
+    ));
 }
 
 #[test]
 fn create_canvas_works_for_the_root_and_hidden_folders_have_none() {
     let f = fx();
-    let meta = f.st.create_canvas(&ProjectPath::root()).expect("root canvas");
+    let meta =
+        f.st.create_canvas(&ProjectPath::root())
+            .expect("root canvas");
     assert!(meta.folder.is_root());
     assert!(matches!(
         f.st.create_canvas(&ProjectPath::root()),
@@ -952,10 +1005,15 @@ fn deleting_a_folder_deletes_its_canvases_but_not_its_parents() {
     assert!(f.st.get_canvas(&p("a")).is_none());
     assert!(f.st.get_canvas(&p("a/b")).is_none());
     assert!(f.st.read_file(&p(&canvas_path("a/b"))).is_none());
-    assert!(f.st.read_file(&p(&canvas_path(""))).is_some(), "the root canvas stays");
+    assert!(
+        f.st.read_file(&p(&canvas_path(""))).is_some(),
+        "the root canvas stays"
+    );
     let cmds = f.commands();
     assert!(matches!(&cmds[0], PersistCommand::Delete { path } if *path == p("a")));
-    assert!(matches!(&cmds[1], PersistCommand::Delete { path } if *path == p(".mosaicplus/canvases/a")));
+    assert!(
+        matches!(&cmds[1], PersistCommand::Delete { path } if *path == p(".mosaicplus/canvases/a"))
+    );
 }
 
 #[test]
@@ -972,8 +1030,12 @@ fn renaming_a_folder_keeps_nested_canvases_and_replaces_stale_ones() {
     assert!(f.st.read_file(&p(&canvas_path("a/b"))).is_none());
     assert!(f.st.get_canvas(&p("z/b")).is_some());
     let cmds = f.commands();
-    assert!(matches!(&cmds[0], PersistCommand::Delete { path } if *path == p(".mosaicplus/canvases/z")));
-    assert!(matches!(&cmds[1], PersistCommand::Rename { from, to } if *from == p("a") && *to == p("z")));
+    assert!(
+        matches!(&cmds[0], PersistCommand::Delete { path } if *path == p(".mosaicplus/canvases/z"))
+    );
+    assert!(
+        matches!(&cmds[1], PersistCommand::Rename { from, to } if *from == p("a") && *to == p("z"))
+    );
     assert!(matches!(&cmds[2], PersistCommand::Rename { from, to }
         if *from == p(".mosaicplus/canvases/a") && *to == p(".mosaicplus/canvases/z")));
 }

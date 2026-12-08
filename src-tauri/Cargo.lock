@@ -2389,6 +2389,7 @@ dependencies = [
  "docx-rs",
  "git2",
  "ignore",
+ "image",
  "notify",
  "notify-debouncer-full",
  "parking_lot",

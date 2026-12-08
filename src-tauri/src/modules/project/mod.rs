@@ -2,6 +2,7 @@
 //! plus the background tasks that keep them consistent.
 
 mod app;
+mod import;
 mod recent;
 mod tasks;
 #[cfg(test)]
@@ -29,6 +30,9 @@ use crate::modules::store::{
 };
 
 pub use app::App;
+pub use import::{
+    AssetData, ImportKind, ImportReport, ImportSkip, ImportedFile, UnresolvedReference,
+};
 pub use recent::{RecentEntry, RecentProjects};
 
 const QUEUE_CAPACITY: usize = 1024;
@@ -382,15 +386,53 @@ impl Project {
         .await
     }
 
+    // ---- import & assets ------------------------------------------------------------
+
+    /// Copies the chosen images into the project folder `folder`.
+    pub async fn import_images(
+        &self,
+        folder: &ProjectPath,
+        sources: Vec<PathBuf>,
+    ) -> MosaicResult<ImportReport> {
+        let (st, folder) = (self.state.clone(), folder.clone());
+        let report = blocking(move || import::import_images(&st, &folder, &sources)).await?;
+        // Imported files are on disk when this returns, so the preview can read them.
+        self.flush().await?;
+        Ok(report)
+    }
+
+    /// Copies the chosen Markdown documents (and the local images they use)
+    /// into the project folder `folder`.
+    pub async fn import_markdown(
+        &self,
+        folder: &ProjectPath,
+        sources: Vec<PathBuf>,
+    ) -> MosaicResult<ImportReport> {
+        let (st, folder) = (self.state.clone(), folder.clone());
+        let report = blocking(move || import::import_markdown(&st, &folder, &sources)).await?;
+        self.flush().await?;
+        Ok(report)
+    }
+
+    /// An image of the project as the preview shows it.
+    pub async fn read_asset(&self, path: &ProjectPath) -> MosaicResult<AssetData> {
+        let (st, path) = (self.state.clone(), path.clone());
+        blocking(move || import::read_asset(&st, &path)).await
+    }
+
     // ---- export ------------------------------------------------------------------
 
-    /// Exports in the requested format (reads unsaved memory).
+    /// Exports in the requested format. Documents come from memory (unsaved
+    /// edits included); images are read from disk after a flush.
     pub async fn export(
         &self,
         mut options: ExportOptions,
         format: ExportFormat,
     ) -> MosaicResult<ExportReport> {
         options.format = format;
+        // Images are read from disk (they are not held in memory): make sure
+        // pending imports and moves have landed before looking for them.
+        self.flush().await?;
         let st = self.state.clone();
         blocking(move || export::export(&st, &options)).await
     }

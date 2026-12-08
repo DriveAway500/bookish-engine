@@ -6,7 +6,7 @@ import { Button } from "@/shared/ui/button";
 import { Eyebrow, Spinner } from "@/shared/ui/misc";
 import { EditorBody } from "./EditorBody";
 import { MarkdownPreview } from "./MarkdownPreview";
-import { breadcrumbOf } from "@/lib/paths";
+import { breadcrumbOf, dirname } from "@/lib/paths";
 import { countWords } from "@/lib/words";
 
 type Mode = "write" | "split" | "preview";
@@ -53,7 +53,7 @@ export function EditorPanel() {
       <div className="flex min-h-0 flex-1">
         {mode !== "preview" && <div className="flex min-w-0 flex-1"><EditorBody tabId={tab.id} readOnly={tab.readOnly} /></div>}
         {mode === "split" && <div className="w-px bg-border" />}
-        {mode !== "write" && <div className="min-w-0 flex-1"><MarkdownPreview source={buffer} /></div>}
+        {mode !== "write" && <div className="min-w-0 flex-1"><MarkdownPreview source={buffer} baseDir={dirname(tab.currentPath ?? tab.path)} /></div>}
       </div>
 
       <footer className="flex h-9 shrink-0 items-center justify-between border-t border-border px-4 text-xs text-muted">

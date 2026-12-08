@@ -111,6 +111,7 @@ fn layout() -> PieceLayout {
         w: 3.0,
         h: 4.0,
         collapsed: false,
+        ignored: false,
     }
 }
 
@@ -225,6 +226,7 @@ fn project_and_export_shapes() {
         "ExportReport",
         &ExportReport {
             documents: 1,
+            assets: 0,
             total_bytes: 2,
             warnings: vec![],
         },
@@ -249,6 +251,43 @@ fn project_and_export_shapes() {
             reason: None,
         },
     );
+}
+
+#[test]
+fn import_shapes_and_ignored_flag() {
+    use mosaicplus_lib::modules::project::{
+        ImportKind, ImportReport, ImportSkip, ImportedFile, UnresolvedReference,
+    };
+    let report = ImportReport {
+        imported: vec![ImportedFile {
+            source: "/x/a.png".into(),
+            path: p("a.png"),
+            kind: ImportKind::Asset,
+        }],
+        skipped: vec![ImportSkip {
+            source: "/x/b".into(),
+            reason: "no".into(),
+        }],
+        unresolved: vec![UnresolvedReference {
+            document: p("a.md"),
+            reference: "x.png".into(),
+        }],
+        rewritten_references: 2,
+    };
+    assert_shape("ImportReport", &report);
+    assert_shape("ImportedFile", &report.imported[0]);
+    assert_shape("ImportSkip", &report.skipped[0]);
+    assert_shape("UnresolvedReference", &report.unresolved[0]);
+    let kind = union("ImportKind");
+    for k in [ImportKind::Image, ImportKind::Markdown, ImportKind::Asset] {
+        assert!(kind.contains(&as_str(&k)), "{k:?}");
+    }
+    // `ignored` is declared in TS and only written when true.
+    let mut l = layout();
+    assert!(serde_json::to_value(l).expect("v").get("ignored").is_none());
+    l.ignored = true;
+    assert_eq!(serde_json::to_value(l).expect("v")["ignored"], true);
+    assert_shape("PieceLayout", &l);
 }
 
 #[test]
@@ -353,6 +392,15 @@ fn enum_values_are_covered_by_the_ts_unions() {
         ExportWarning::DisconnectedComponents {
             roots: vec![p("a.md"), p("x.md")],
         },
+        ExportWarning::MissingImage { path: p("a.png") },
+        ExportWarning::UnresolvedImage {
+            path: p("a.md"),
+            reference: "x.png".into(),
+        },
+        ExportWarning::AssetOverwritten {
+            file_name: "a.png".into(),
+        },
+        ExportWarning::ImageNotEmbedded { path: p("a.webp") },
     ]
     .iter()
     .map(|w| serde_json::to_value(w).expect("v"))
@@ -475,7 +523,7 @@ fn read_src(rel: &str) -> String {
 #[test]
 fn every_frontend_command_exists_with_matching_argument_names() {
     let registry = read_src("ipc/mod.rs");
-    let sources: String = ["project", "files", "canvas", "git", "export"]
+    let sources: String = ["project", "files", "canvas", "git", "export", "assets"]
         .iter()
         .map(|f| read_src(&format!("ipc/commands/{f}.rs")))
         .collect::<Vec<_>>()
@@ -564,7 +612,10 @@ fn frontend_and_backend_agree_on_the_app_folder_layout() {
         layout::APP_DIR
     );
     assert!(PATHS_TS.contains("export const BOOK_FILE = `${APP_DIR}/book.json`;"));
-    assert_eq!(layout::book_file().to_string(), format!("{}/book.json", layout::APP_DIR));
+    assert_eq!(
+        layout::book_file().to_string(),
+        format!("{}/book.json", layout::APP_DIR)
+    );
 
     // `canvasFilePath` in TypeScript mirrors `layout::canvas_file` for the root and for folders.
     assert!(PATHS_TS.contains("`${APP_DIR}/canvases/${folder}/.canvas.json`"));

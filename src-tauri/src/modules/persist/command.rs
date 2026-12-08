@@ -22,6 +22,14 @@ pub enum PersistCommand {
         /// Hash the disk is expected to have (`None` = file must not exist yet).
         expected_disk_hash: Option<Blake3Hash>,
     },
+    /// Write a new binary file (an imported image). Ordered with the structural
+    /// commands and never overwrites: an existing file is an error.
+    WriteNew {
+        /// Destination.
+        path: ProjectPath,
+        /// File content.
+        bytes: Arc<Vec<u8>>,
+    },
     /// Create a directory.
     CreateDir {
         /// Directory to create.

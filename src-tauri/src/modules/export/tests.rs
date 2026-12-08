@@ -40,6 +40,7 @@ fn lay(x: f64, y: f64) -> PieceLayout {
         w: 10.0,
         h: 10.0,
         collapsed: false,
+        ignored: false,
     }
 }
 
@@ -69,7 +70,11 @@ fn conn(id: u64, from: &str, to: &str) -> Connection {
 
 /// Store entry holding the canvas file of `folder` (empty for the root).
 fn canvas_entry(folder: &str, meta: &CanvasMeta) -> PopulatedEntry {
-    let folder = if folder.is_empty() { ProjectPath::root() } else { p(folder) };
+    let folder = if folder.is_empty() {
+        ProjectPath::root()
+    } else {
+        p(folder)
+    };
     let json = String::from_utf8(meta.to_json().expect("json")).expect("utf8");
     let mut e = entry("x", &json);
     e.path = layout::canvas_file(&folder).expect("canvas file");
@@ -179,7 +184,12 @@ fn reading_flow_includes_isolated_pieces_as_independent_components() {
     let report = reading_flow(&st);
     assert_eq!(
         names(&report.paths),
-        ["untitled-2.md", "untitled.md", "untitled2.md", "untitled-3.md"]
+        [
+            "untitled-2.md",
+            "untitled.md",
+            "untitled2.md",
+            "untitled-3.md"
+        ]
     );
     assert!(report.warnings.iter().any(|warning| matches!(
         warning,
@@ -209,9 +219,22 @@ fn reading_flow_prefers_the_longer_chain_at_a_merge() {
     let report = reading_flow(&st);
     assert_eq!(
         names(&report.paths),
-        ["long-start.md", "long-middle.md", "merge.md", "short-start.md"]
+        [
+            "long-start.md",
+            "long-middle.md",
+            "merge.md",
+            "short-start.md"
+        ]
     );
-    assert_eq!(report.edge_resolutions.iter().find(|edge| edge.connection_id == 3).unwrap().status, EdgeResolutionStatus::Overridden);
+    assert_eq!(
+        report
+            .edge_resolutions
+            .iter()
+            .find(|edge| edge.connection_id == 3)
+            .unwrap()
+            .status,
+        EdgeResolutionStatus::Overridden
+    );
 }
 
 #[test]
@@ -300,13 +323,28 @@ fn reading_flow_reports_overridden_edges_on_their_connections() {
     )));
     assert_eq!(
         names(&report.paths),
-        ["root.md", "left.md", "merge.md", "root.md", "right.md", "other-start.md", "other-end.md"]
+        [
+            "root.md",
+            "left.md",
+            "merge.md",
+            "root.md",
+            "right.md",
+            "other-start.md",
+            "other-end.md"
+        ]
     );
     assert_eq!(
-        report.edge_resolutions.iter().find(|edge| edge.connection_id == 4).unwrap().status,
+        report
+            .edge_resolutions
+            .iter()
+            .find(|edge| edge.connection_id == 4)
+            .unwrap()
+            .status,
         EdgeResolutionStatus::Overridden
     );
-    assert!(report.edge_resolutions.iter()
+    assert!(report
+        .edge_resolutions
+        .iter()
         .filter(|edge| edge.connection_id != 4)
         .all(|edge| edge.status == EdgeResolutionStatus::Respected));
 }
@@ -332,7 +370,13 @@ fn reading_flow_uses_vertical_position_to_break_equal_chain_weights() {
     let report = reading_flow(&st);
     assert_eq!(
         names(&report.paths),
-        ["x-start.md", "x-middle.md", "merge.md", "a-start.md", "a-middle.md"]
+        [
+            "x-start.md",
+            "x-middle.md",
+            "merge.md",
+            "a-start.md",
+            "a-middle.md"
+        ]
     );
 }
 
@@ -359,10 +403,33 @@ fn reading_flow_compares_incoming_and_outgoing_chains_at_the_same_junction() {
     let report = reading_flow(&st);
     assert_eq!(
         names(&report.paths),
-        ["junction.md", "outgoing-middle.md", "outgoing-end.md", "incoming-start.md", "incoming-middle.md", "short-incoming.md"]
+        [
+            "junction.md",
+            "outgoing-middle.md",
+            "outgoing-end.md",
+            "incoming-start.md",
+            "incoming-middle.md",
+            "short-incoming.md"
+        ]
     );
-    assert_eq!(report.edge_resolutions.iter().find(|edge| edge.connection_id == 2).unwrap().status, EdgeResolutionStatus::Overridden);
-    assert_eq!(report.edge_resolutions.iter().find(|edge| edge.connection_id == 5).unwrap().status, EdgeResolutionStatus::Overridden);
+    assert_eq!(
+        report
+            .edge_resolutions
+            .iter()
+            .find(|edge| edge.connection_id == 2)
+            .unwrap()
+            .status,
+        EdgeResolutionStatus::Overridden
+    );
+    assert_eq!(
+        report
+            .edge_resolutions
+            .iter()
+            .find(|edge| edge.connection_id == 5)
+            .unwrap()
+            .status,
+        EdgeResolutionStatus::Overridden
+    );
 }
 
 #[test]
@@ -396,11 +463,21 @@ fn a_junction_node_does_not_inflate_an_outgoing_chain_weight() {
         ]
     );
     assert_eq!(
-        report.edge_resolutions.iter().find(|edge| edge.connection_id == 4).unwrap().status,
+        report
+            .edge_resolutions
+            .iter()
+            .find(|edge| edge.connection_id == 4)
+            .unwrap()
+            .status,
         EdgeResolutionStatus::Overridden
     );
     assert_eq!(
-        report.edge_resolutions.iter().find(|edge| edge.connection_id == 3).unwrap().status,
+        report
+            .edge_resolutions
+            .iter()
+            .find(|edge| edge.connection_id == 3)
+            .unwrap()
+            .status,
         EdgeResolutionStatus::Respected
     );
 }
@@ -413,12 +490,20 @@ fn directory_nodes_are_weighted_by_their_resolved_document_sequence() {
     parent.pieces.insert(p("c/single.md"), lay(100.0, 0.0));
     parent.pieces.insert(p("c/merge.md"), lay(50.0, 100.0));
     parent.connections.push(conn(1, "c/section", "c/merge.md"));
-    parent.connections.push(conn(2, "c/single.md", "c/merge.md"));
+    parent
+        .connections
+        .push(conn(2, "c/single.md", "c/merge.md"));
 
     let mut nested = CanvasMeta::new(p("c/section"));
-    nested.pieces.insert(p("c/section/part-a.md"), lay(0.0, 0.0));
-    nested.pieces.insert(p("c/section/part-b.md"), lay(0.0, 100.0));
-    nested.connections.push(conn(1, "c/section/part-a.md", "c/section/part-b.md"));
+    nested
+        .pieces
+        .insert(p("c/section/part-a.md"), lay(0.0, 0.0));
+    nested
+        .pieces
+        .insert(p("c/section/part-b.md"), lay(0.0, 100.0));
+    nested
+        .connections
+        .push(conn(1, "c/section/part-a.md", "c/section/part-b.md"));
 
     st.populate(vec![
         entry("c/section/part-a.md", "part a"),
@@ -427,7 +512,8 @@ fn directory_nodes_are_weighted_by_their_resolved_document_sequence() {
         entry("c/single.md", "single"),
         entry("c/merge.md", "merge"),
         canvas_entry("c", &parent),
-    ]).expect("populate");
+    ])
+    .expect("populate");
     add_directories(&st, &["c", "c/section"]);
 
     let report = reading_flow(&st);
@@ -436,7 +522,12 @@ fn directory_nodes_are_weighted_by_their_resolved_document_sequence() {
         ["part-a.md", "part-b.md", "merge.md", "single.md"]
     );
     assert_eq!(
-        report.edge_resolutions.iter().find(|edge| edge.connection_id == 2).unwrap().status,
+        report
+            .edge_resolutions
+            .iter()
+            .find(|edge| edge.connection_id == 2)
+            .unwrap()
+            .status,
         EdgeResolutionStatus::Overridden
     );
 }
@@ -534,7 +625,10 @@ fn disconnected_components_and_branches_are_deterministic() {
     let (o1, _) = order(&st, ExportOrdering::Connections);
     let (o2, _) = order(&st, ExportOrdering::Connections);
     assert_eq!(o1, o2);
-    assert_eq!(names(&o1), ["root.md", "left.md", "root.md", "right.md", "island.md"]);
+    assert_eq!(
+        names(&o1),
+        ["root.md", "left.md", "root.md", "right.md", "island.md"]
+    );
 }
 
 #[test]
@@ -854,11 +948,526 @@ fn export_wire_format_of_warnings() {
     );
     let r = ExportReport {
         documents: 1,
+        assets: 3,
         total_bytes: 2,
         warnings: vec![],
     };
     assert_eq!(
         serde_json::to_value(r).expect("v"),
-        serde_json::json!({"documents":1,"total_bytes":2,"warnings":[]})
+        serde_json::json!({"documents":1,"assets":3,"total_bytes":2,"warnings":[]})
+    );
+}
+
+// ---- images, ignore and asset export -------------------------------------------
+
+fn png_bytes(color: [u8; 4]) -> Vec<u8> {
+    let img = image::RgbaImage::from_pixel(2, 2, image::Rgba(color));
+    let mut out = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut out, image::ImageFormat::Png)
+        .expect("png");
+    out.into_inner()
+}
+
+fn gif_bytes() -> Vec<u8> {
+    use image::codecs::gif::GifEncoder;
+    use image::{Delay, Frame, Rgba, RgbaImage};
+    let mut buf = Vec::new();
+    {
+        let mut enc = GifEncoder::new(&mut buf);
+        for color in [[255, 0, 0, 255], [0, 0, 255, 255]] {
+            let f = RgbaImage::from_pixel(3, 3, Rgba(color));
+            enc.encode_frame(Frame::from_parts(
+                f,
+                0,
+                0,
+                Delay::from_numer_denom_ms(50, 1),
+            ))
+            .expect("frame");
+        }
+    }
+    buf
+}
+
+/// One canvas piece: `(file name, x, y, ignored, text content or "" for images)`.
+type Item<'a> = (&'a str, f64, f64, bool, &'a str);
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    st: Arc<ProjectState>,
+    _rx: mpsc::Receiver<crate::modules::persist::PersistCommand>,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tmp");
+        let (tx, rx) = mpsc::channel(64);
+        let (etx, _) = broadcast::channel(16);
+        let st = ProjectState::new(dir.path().into(), tx, etx);
+        Self { dir, st, _rx: rx }
+    }
+
+    fn write(&self, rel: &str, bytes: &[u8]) {
+        let abs = self.dir.path().join(rel);
+        std::fs::create_dir_all(abs.parent().expect("parent")).expect("mkdir");
+        std::fs::write(abs, bytes).expect("write");
+    }
+
+    fn out(&self, name: &str) -> PathBuf {
+        let d = self.dir.path().join("export");
+        std::fs::create_dir_all(&d).expect("export dir");
+        d.join(name)
+    }
+
+    /// Registers `folder` with a canvas holding `items` and `conns`. Names that
+    /// are not `.md` are image files that must already exist on disk.
+    fn canvas(&self, folder: &str, items: &[Item<'_>], conns: &[(u64, &str, &str)]) {
+        let mut meta = CanvasMeta::new(if folder.is_empty() {
+            ProjectPath::root()
+        } else {
+            p(folder)
+        });
+        let prefix = if folder.is_empty() {
+            String::new()
+        } else {
+            format!("{folder}/")
+        };
+        let mut entries = Vec::new();
+        let mut extra = Vec::new();
+        for (name, x, y, ignored, content) in items {
+            let path = format!("{prefix}{name}");
+            let mut l = lay(*x, *y);
+            l.ignored = *ignored;
+            meta.pieces.insert(p(&path), l);
+            if name.ends_with(".md") {
+                entries.push(entry(&path, content));
+            } else if crate::modules::assets::is_image_path(&p(&path)) {
+                extra.push(DirEntry {
+                    path: p(&path),
+                    kind: EntryKind::File,
+                    size: 1,
+                    modified: std::time::SystemTime::UNIX_EPOCH,
+                });
+            }
+        }
+        for (id, a, b) in conns {
+            meta.connections
+                .push(conn(*id, &format!("{prefix}{a}"), &format!("{prefix}{b}")));
+        }
+        entries.push(canvas_entry(folder, &meta));
+        self.st.populate(entries).expect("populate");
+        if !folder.is_empty() {
+            extra.push(dir(folder));
+        }
+        let mut tree = self.st.tree();
+        tree.retain(|e| !extra.iter().any(|x| x.path == e.path));
+        tree.extend(extra);
+        self.st.set_tree(tree);
+    }
+
+    fn flow(&self, folder: &str) -> Vec<String> {
+        let f = if folder.is_empty() {
+            ProjectPath::root()
+        } else {
+            p(folder)
+        };
+        let r = resolve_reading_flow(&self.st, &f).expect("flow");
+        r.paths.iter().map(|x| x.to_string()).collect()
+    }
+
+    fn export_md(&self, folder: &str, name: &str) -> (ExportReport, String) {
+        let f = if folder.is_empty() {
+            ProjectPath::root()
+        } else {
+            p(folder)
+        };
+        let mut o = options(
+            ExportSource::Folder(f),
+            ExportFormat::Markdown,
+            self.out(name),
+        );
+        o.ordering = ExportOrdering::ReadingFlow;
+        o.include_toc = false;
+        o.number_chapters = false;
+        let report = export(&self.st, &o).expect("export");
+        let text = std::fs::read_to_string(self.out(name)).expect("read output");
+        (report, text)
+    }
+}
+
+#[test]
+fn an_ignored_item_never_bridges_its_neighbours() {
+    // C sits above A, so only an invented A → C edge could put A first.
+    let fx = Fixture::new();
+    fx.canvas(
+        "c",
+        &[
+            ("a.md", 0.0, 100.0, false, "A"),
+            ("b.md", 0.0, 50.0, true, "B"),
+            ("c.md", 0.0, 0.0, false, "C"),
+        ],
+        &[(1, "a.md", "b.md"), (2, "b.md", "c.md")],
+    );
+    assert_eq!(fx.flow("c"), ["c/c.md", "c/a.md"]);
+    let (_, text) = fx.export_md("c", "o.md");
+    assert!(!text.contains('B') && text.find('C') < text.find('A'));
+    let report = resolve_reading_flow(&fx.st, &p("c")).expect("flow");
+    assert!(
+        report.edge_resolutions.is_empty(),
+        "edges of ignored nodes are gone"
+    );
+    // A and C really are unrelated now; that is all the graph may say.
+    assert!(
+        matches!(
+            report.warnings.as_slice(),
+            [ExportWarning::DisconnectedComponents { .. }]
+        ),
+        "{:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn restoring_an_ignored_item_brings_back_its_connections() {
+    let fx = Fixture::new();
+    let items = |ignored| {
+        vec![
+            ("a.md", 0.0, 100.0, false, "A"),
+            ("b.md", 0.0, 50.0, ignored, "B"),
+            ("c.md", 0.0, 0.0, false, "C"),
+        ]
+    };
+    let conns = [(1, "a.md", "b.md"), (2, "b.md", "c.md")];
+    fx.canvas("c", &items(true), &conns);
+    assert_eq!(fx.flow("c"), ["c/c.md", "c/a.md"]);
+    fx.canvas("c", &items(false), &conns);
+    assert_eq!(fx.flow("c"), ["c/a.md", "c/b.md", "c/c.md"]);
+}
+
+#[test]
+fn an_ignored_directory_excludes_its_whole_subtree() {
+    let fx = Fixture::new();
+    fx.canvas("d/inner", &[("deep.md", 0.0, 0.0, false, "DEEP")], &[]);
+    fx.canvas(
+        "d",
+        &[
+            ("x.md", 0.0, 0.0, false, "X"),
+            ("inner", 400.0, 0.0, false, ""),
+        ],
+        &[],
+    );
+    fx.canvas(
+        "",
+        &[
+            ("keep.md", 0.0, 0.0, false, "KEEP"),
+            ("d", 400.0, 0.0, true, ""),
+        ],
+        &[],
+    );
+    assert_eq!(fx.flow(""), ["keep.md"]);
+    let (_, text) = fx.export_md("", "o.md");
+    assert!(text.contains("KEEP") && !text.contains("X") && !text.contains("DEEP"));
+    // Restoring the directory brings every descendant back.
+    fx.canvas(
+        "",
+        &[
+            ("keep.md", 0.0, 0.0, false, "KEEP"),
+            ("d", 400.0, 0.0, false, ""),
+        ],
+        &[],
+    );
+    assert_eq!(fx.flow(""), ["keep.md", "d/x.md", "d/inner/deep.md"]);
+}
+
+#[test]
+fn ignoring_a_nested_directory_leaves_its_siblings_alone() {
+    let fx = Fixture::new();
+    fx.canvas("d/inner", &[("deep.md", 0.0, 0.0, false, "DEEP")], &[]);
+    fx.canvas(
+        "d",
+        &[
+            ("x.md", 0.0, 0.0, false, "X"),
+            ("inner", 400.0, 0.0, true, ""),
+        ],
+        &[],
+    );
+    fx.canvas("", &[("d", 0.0, 0.0, false, "")], &[]);
+    assert_eq!(fx.flow(""), ["d/x.md"]);
+}
+
+#[test]
+fn explicit_order_also_honours_ignore_including_ancestors() {
+    let fx = Fixture::new();
+    fx.canvas(
+        "d",
+        &[
+            ("x.md", 0.0, 0.0, false, "X"),
+            ("y.md", 0.0, 0.0, true, "Y"),
+        ],
+        &[],
+    );
+    fx.canvas("", &[("d", 0.0, 0.0, false, "")], &[]);
+    let src = ExportSource::ExplicitOrder(vec![p("d/x.md"), p("d/y.md")]);
+    let (got, _) = resolve_order(&fx.st, &src, ExportOrdering::Connections).expect("order");
+    assert_eq!(names(&got), ["x.md"]);
+    fx.canvas("", &[("d", 0.0, 0.0, true, "")], &[]);
+    let (got, _) = resolve_order(&fx.st, &src, ExportOrdering::Connections).expect("order");
+    assert!(got.is_empty());
+}
+
+#[test]
+fn an_image_item_follows_the_same_sequencing_as_a_document() {
+    let fx = Fixture::new();
+    fx.write("c/example-image.png", &png_bytes([1, 2, 3, 255]));
+    fx.canvas(
+        "c",
+        &[
+            ("intro.md", 0.0, 300.0, false, "Some introductory text.\n"),
+            ("example-image.png", 0.0, 200.0, false, ""),
+            (
+                "after.md",
+                0.0,
+                0.0,
+                false,
+                "Additional content after the image.\n",
+            ),
+        ],
+        // The arrows disagree with the positions: they decide.
+        &[
+            (1, "intro.md", "example-image.png"),
+            (2, "example-image.png", "after.md"),
+        ],
+    );
+    assert_eq!(
+        fx.flow("c"),
+        ["c/intro.md", "c/example-image.png", "c/after.md"]
+    );
+    let (report, text) = fx.export_md("c", "doc.md");
+    assert_eq!(
+        text,
+        "Some introductory text.\n\n![Example image](example-image.png)\n\nAdditional content after the image.\n"
+    );
+    assert_eq!((report.documents, report.assets), (2, 1));
+    assert_eq!(
+        std::fs::read(fx.out("example-image.png")).expect("copied"),
+        png_bytes([1, 2, 3, 255])
+    );
+}
+
+#[test]
+fn ignored_images_are_neither_placed_nor_exported() {
+    let fx = Fixture::new();
+    fx.write("c/gone.png", &png_bytes([9, 9, 9, 255]));
+    fx.canvas(
+        "c",
+        &[
+            ("a.md", 0.0, 0.0, false, "A\n"),
+            ("gone.png", 0.0, 10.0, true, ""),
+        ],
+        &[],
+    );
+    let (report, text) = fx.export_md("c", "o.md");
+    assert_eq!(text, "A\n");
+    assert_eq!(report.assets, 0);
+    assert!(!fx.out("gone.png").exists());
+}
+
+#[test]
+fn colliding_image_names_get_deterministic_distinct_files() {
+    let fx = Fixture::new();
+    fx.write("a/pic.png", &png_bytes([1, 0, 0, 255]));
+    fx.write("b/pic.png", &png_bytes([0, 1, 0, 255]));
+    fx.canvas("a", &[("pic.png", 0.0, 0.0, false, "")], &[]);
+    fx.canvas("b", &[("pic.png", 0.0, 0.0, false, "")], &[]);
+    fx.canvas(
+        "",
+        &[("a", 0.0, 0.0, false, ""), ("b", 0.0, 100.0, false, "")],
+        &[(1, "a", "b")],
+    );
+    let (report, text) = fx.export_md("", "o.md");
+    assert_eq!(text, "![Pic](pic.png)\n\n![Pic](pic-2.png)\n");
+    assert_eq!(report.assets, 2);
+    assert_eq!(
+        std::fs::read(fx.out("pic.png")).expect("1"),
+        png_bytes([1, 0, 0, 255])
+    );
+    assert_eq!(
+        std::fs::read(fx.out("pic-2.png")).expect("2"),
+        png_bytes([0, 1, 0, 255])
+    );
+}
+
+#[test]
+fn a_gif_item_is_exported_as_a_static_png() {
+    let fx = Fixture::new();
+    fx.write("c/anim.gif", &gif_bytes());
+    fx.canvas("c", &[("anim.gif", 0.0, 0.0, false, "")], &[]);
+    let (_, text) = fx.export_md("c", "o.md");
+    assert_eq!(text, "![Anim](anim.png)\n");
+    let out = std::fs::read(fx.out("anim.png")).expect("png");
+    assert!(out.starts_with(b"\x89PNG"));
+    let px = image::load_from_memory(&out).expect("decode").to_rgba8();
+    assert_eq!(px.get_pixel(0, 0).0, [255, 0, 0, 255], "first frame");
+    assert!(!fx.out("anim.gif").exists());
+}
+
+#[test]
+fn local_references_inside_documents_are_exported_and_rewritten() {
+    let fx = Fixture::new();
+    fx.write("c/img/shot one.png", &png_bytes([5, 5, 5, 255]));
+    fx.write("shared/top.png", &png_bytes([6, 6, 6, 255]));
+    let doc = "# T\n\n![a](img/shot%20one.png \"t\") ![ext](https://x.test/a.png) ![b](../shared/top.png) ![c](missing.png)\n";
+    fx.canvas("c", &[("a.md", 0.0, 0.0, false, doc)], &[]);
+    let (report, text) = fx.export_md("c", "o.md");
+    assert!(text.contains("![a](shot-one.png \"t\")"), "{text}");
+    assert!(
+        text.contains("![ext](https://x.test/a.png)"),
+        "external untouched"
+    );
+    assert!(text.contains("![b](top.png)"), "{text}");
+    assert!(
+        text.contains("![c](missing.png)"),
+        "unresolved stays as written"
+    );
+    assert!(report.warnings.iter().any(|w| matches!(w,
+        ExportWarning::UnresolvedImage { reference, .. } if reference == "missing.png")));
+    assert_eq!(report.assets, 2);
+    assert!(fx.out("shot-one.png").exists() && fx.out("top.png").exists());
+    assert!(
+        !text.contains("img/") && !text.contains("../"),
+        "no internal paths leak"
+    );
+}
+
+#[test]
+fn an_ignored_image_that_a_document_references_is_still_exported() {
+    let fx = Fixture::new();
+    fx.write("c/pic.png", &png_bytes([7, 7, 7, 255]));
+    fx.write("c/unused.png", &png_bytes([8, 8, 8, 255]));
+    fx.canvas(
+        "c",
+        &[
+            ("a.md", 0.0, 0.0, false, "![p](pic.png)\n"),
+            ("pic.png", 0.0, 10.0, true, ""),
+            ("unused.png", 0.0, 20.0, true, ""),
+        ],
+        &[],
+    );
+    let (report, text) = fx.export_md("c", "o.md");
+    assert_eq!(
+        text, "![p](pic.png)\n",
+        "the image appears once, from the text"
+    );
+    assert_eq!(report.assets, 1);
+    assert!(fx.out("pic.png").exists() && !fx.out("unused.png").exists());
+}
+
+#[test]
+fn exported_images_are_idempotent_and_overwrites_are_reported() {
+    let fx = Fixture::new();
+    fx.write("c/pic.png", &png_bytes([1, 1, 1, 255]));
+    fx.canvas("c", &[("pic.png", 0.0, 0.0, false, "")], &[]);
+    let (first, _) = fx.export_md("c", "o.md");
+    assert!(first.warnings.is_empty());
+    let (second, _) = fx.export_md("c", "o.md");
+    assert!(second.warnings.is_empty(), "identical file: no warning");
+    std::fs::write(fx.out("pic.png"), b"someone else's").expect("w");
+    let (third, _) = fx.export_md("c", "o.md");
+    assert!(third.warnings.iter().any(
+        |w| matches!(w, ExportWarning::AssetOverwritten { file_name } if file_name == "pic.png")
+    ));
+}
+
+#[test]
+fn the_export_is_self_contained_when_moved() {
+    let fx = Fixture::new();
+    fx.write("c/pic.png", &png_bytes([4, 4, 4, 255]));
+    fx.canvas(
+        "c",
+        &[
+            ("a.md", 0.0, 0.0, false, "x\n"),
+            ("pic.png", 0.0, 10.0, false, ""),
+        ],
+        &[(1, "a.md", "pic.png")],
+    );
+    let (_, text) = fx.export_md("c", "o.md");
+    let moved = fx.dir.path().join("elsewhere");
+    std::fs::create_dir_all(&moved).expect("mk");
+    std::fs::copy(fx.out("o.md"), moved.join("o.md")).expect("md");
+    std::fs::copy(fx.out("pic.png"), moved.join("pic.png")).expect("png");
+    for line in text.lines().filter(|l| l.starts_with("![")) {
+        let href = line
+            .split('(')
+            .nth(1)
+            .and_then(|r| r.strip_suffix(')'))
+            .expect("href");
+        assert!(!href.contains('/') && moved.join(href).is_file(), "{href}");
+    }
+}
+
+#[test]
+fn toc_skips_images_and_chapters_number_across_them() {
+    let fx = Fixture::new();
+    fx.write("c/pic.png", &png_bytes([4, 4, 4, 255]));
+    fx.canvas(
+        "c",
+        &[
+            ("a.md", 0.0, 0.0, false, "# One\n"),
+            ("pic.png", 0.0, 10.0, false, ""),
+            ("b.md", 0.0, 20.0, false, "# Two\n"),
+        ],
+        &[(1, "a.md", "pic.png"), (2, "pic.png", "b.md")],
+    );
+    let mut o = options(
+        ExportSource::Folder(p("c")),
+        ExportFormat::Markdown,
+        fx.out("o.md"),
+    );
+    o.ordering = ExportOrdering::ReadingFlow;
+    o.include_toc = true;
+    o.number_chapters = true;
+    export(&fx.st, &o).expect("export");
+    let text = std::fs::read_to_string(fx.out("o.md")).expect("read");
+    assert!(
+        text.contains("- [Chapter 1: One](#chapter-1-one)")
+            && text.contains("- [Chapter 2: Two](#chapter-2-two)")
+    );
+    assert!(
+        !text.contains("- pic") && !text.contains("- [Pic"),
+        "{text}"
+    );
+    assert!(
+        text.contains("# Chapter 1: One\n\n![Pic](pic.png)\n\n# Chapter 2: Two"),
+        "{text}"
+    );
+}
+
+#[test]
+fn docx_embeds_canvas_images_and_reports_the_ones_it_cannot() {
+    let fx = Fixture::new();
+    fx.write("c/pic.png", &png_bytes([4, 4, 4, 255]));
+    fx.write("c/w.webp", b"RIFF\0\0\0\0WEBPVP8 junk");
+    fx.canvas(
+        "c",
+        &[
+            ("a.md", 0.0, 0.0, false, "hello\n"),
+            ("pic.png", 0.0, 10.0, false, ""),
+            ("w.webp", 0.0, 20.0, false, ""),
+        ],
+        &[(1, "a.md", "pic.png"), (2, "pic.png", "w.webp")],
+    );
+    let mut o = options(
+        ExportSource::Folder(p("c")),
+        ExportFormat::Docx,
+        fx.out("o.docx"),
+    );
+    o.ordering = ExportOrdering::ReadingFlow;
+    let report = export(&fx.st, &o).expect("docx");
+    assert!(report.warnings.iter().any(
+        |w| matches!(w, ExportWarning::ImageNotEmbedded { path } if path.file_name() == "w.webp")
+    ));
+    let zip = std::fs::read(fx.out("o.docx")).expect("docx bytes");
+    assert!(
+        zip.windows(10).any(|w| w == b"word/media"),
+        "an image part is in the package"
     );
 }

@@ -47,6 +47,35 @@ fn is_binary(bytes: &[u8]) -> bool {
     control * 100 > bytes.len() * 5
 }
 
+/// Reads a whole file as raw bytes (follows symlinks, as a user-picked file
+/// may be one). Anything over `max_bytes` is `Unsupported`.
+pub fn read_bytes_limited(path: &Path, max_bytes: u64) -> MosaicResult<Vec<u8>> {
+    let io = |e| MosaicError::io_from(Some(path.to_path_buf()), e);
+    let meta = fs::metadata(path).map_err(io)?;
+    if !meta.is_file() {
+        return Err(MosaicError::Unsupported {
+            reason: "path is not a regular file".into(),
+        });
+    }
+    if meta.len() > max_bytes {
+        return Err(MosaicError::Unsupported {
+            reason: "file exceeds max size".into(),
+        });
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    File::open(path)
+        .map_err(io)?
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(MosaicError::Unsupported {
+            reason: "file exceeds max size".into(),
+        });
+    }
+    Ok(bytes)
+}
+
 /// Reads a file up to `max_bytes`, classifying its encoding. The hash is always
 /// computed over the raw bytes so a lossless round-trip can be verified.
 pub fn read_with_limit(path: &Path, max_bytes: u64) -> MosaicResult<ReadResult> {
