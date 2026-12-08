@@ -1,6 +1,8 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use super::linearize::{linearize, Arrow};
+
 use super::{
     EdgeResolution, EdgeResolutionStatus, ExportOrdering, ExportSource, ExportWarning,
     ReadingOrderReport,
@@ -216,7 +218,7 @@ fn resolve_canvas_recursive(
         .collect();
 
     let (ordered_nodes, edge_resolutions, mut graph_warnings) =
-        resolve_graph(&nodes, &valid_connections, ordering);
+        resolve_graph(&nodes, &valid_connections, ordering)?;
     warnings.append(&mut graph_warnings);
 
     let by_path: HashMap<ProjectPath, &ResolvedNode> =
@@ -303,398 +305,111 @@ pub fn resolve_reading_flow(
     })
 }
 
+/// Orders the nodes of one canvas. `Alphabetical` and `Spatial` are plain sorts; every other ordering
+/// linearizes the connection graph (see `linearize.rs`): a family of complete source-to-sink routes that
+/// covers every arrow at minimum length, decided by weights and ids only. Positions play no part in it.
+/// The result may name a node more than once: the same document is then repeated in the output.
 fn resolve_graph(
     nodes: &[ResolvedNode],
     connections: &[Connection],
     ordering: ExportOrdering,
-) -> (Vec<ProjectPath>, Vec<EdgeResolution>, Vec<ExportWarning>) {
-    let layouts: HashMap<ProjectPath, PieceLayout> = nodes
-        .iter()
-        .map(|node| (node.path.clone(), node.layout))
-        .collect();
+) -> MosaicResult<(Vec<ProjectPath>, Vec<EdgeResolution>, Vec<ExportWarning>)> {
     let mut warnings = Vec::new();
 
     if matches!(ordering, ExportOrdering::Alphabetical) {
         let mut output: Vec<ProjectPath> = nodes.iter().map(|node| node.path.clone()).collect();
         output.sort();
-        return (output, Vec::new(), warnings);
+        return Ok((output, Vec::new(), warnings));
     }
     if matches!(ordering, ExportOrdering::Spatial) {
+        let layouts: HashMap<ProjectPath, PieceLayout> = nodes
+            .iter()
+            .map(|node| (node.path.clone(), node.layout))
+            .collect();
         let mut output: Vec<ProjectPath> = nodes.iter().map(|node| node.path.clone()).collect();
-        output.sort_by_key(|path| key(path, &layouts[path]));
-        return (output, Vec::new(), warnings);
+        output.sort_by_key(|path| layouts.get(path).map(|layout| key(path, layout)));
+        return Ok((output, Vec::new(), warnings));
     }
 
-    let mut unique_edges = BTreeMap::<(ProjectPath, ProjectPath), Vec<u64>>::new();
-    for connection in connections {
-        unique_edges
-            .entry((connection.from.clone(), connection.to.clone()))
-            .or_default()
-            .push(connection.id);
-    }
-    let edges: Vec<(ProjectPath, ProjectPath)> = unique_edges.keys().cloned().collect();
-
-    let baseline = topological_extension(nodes, &edges, &mut warnings);
-    let positions: HashMap<ProjectPath, usize> = baseline
+    let index: HashMap<&ProjectPath, usize> = nodes
         .iter()
         .enumerate()
-        .map(|(index, path)| (path.clone(), index))
+        .map(|(position, node)| (&node.path, position))
         .collect();
-    let dag_edges: Vec<(ProjectPath, ProjectPath)> = edges
+    // Two arrows between the same pair are one adjacency: the smallest id names it, and
+    // every connection of the pair shares its fate.
+    let mut pairs = BTreeMap::<(usize, usize), Vec<u64>>::new();
+    for connection in connections {
+        if let (Some(from), Some(to)) = (index.get(&connection.from), index.get(&connection.to)) {
+            pairs.entry((*from, *to)).or_default().push(connection.id);
+        }
+    }
+    let arrows: Vec<Arrow> = pairs
         .iter()
-        .filter(|(from, to)| positions[from] < positions[to])
-        .cloned()
+        .filter_map(|((from, to), ids)| {
+            ids.iter().min().map(|id| Arrow {
+                id: *id,
+                from: *from,
+                to: *to,
+            })
+        })
         .collect();
+    let paths: Vec<ProjectPath> = nodes.iter().map(|node| node.path.clone()).collect();
+    let weights: Vec<usize> = nodes.iter().map(|node| node.weight).collect();
+    let result = linearize(&paths, &weights, &arrows).map_err(|reason| MosaicError::Export {
+        reason: format!("could not linearize the canvas: {reason}"),
+    })?;
 
-    let components = connected_components(nodes, &dag_edges, &layouts);
-    if components.len() > 1 {
+    for start in &result.cycle_starts {
+        if let Some(node) = nodes.get(*start) {
+            warnings.push(ExportWarning::CycleBroken {
+                path: node.path.clone(),
+            });
+        }
+    }
+    if result.block_roots.len() > 1 {
         warnings.push(ExportWarning::DisconnectedComponents {
-            roots: components
+            roots: result
+                .block_roots
                 .iter()
-                .filter_map(|component| component.first().cloned())
+                .filter_map(|root| nodes.get(*root).map(|node| node.path.clone()))
                 .collect(),
         });
     }
 
-    let mut output = Vec::with_capacity(nodes.len());
-    for component in components {
-        let component_set: HashSet<ProjectPath> = component.iter().cloned().collect();
-        let component_edges: Vec<(ProjectPath, ProjectPath)> = dag_edges
-            .iter()
-            .filter(|(from, to)| component_set.contains(from) && component_set.contains(to))
-            .cloned()
-            .collect();
-        output.extend(resolve_component(&component, &component_edges, nodes));
-    }
-
-    let mut first_positions: HashMap<ProjectPath, Vec<usize>> = HashMap::new();
-    for (index, path) in output.iter().enumerate() {
-        first_positions.entry(path.clone()).or_default().push(index);
-    }
-
+    // Every arrow is respected except the ones removed to break cycles.
+    let cut: HashSet<u64> = result
+        .removed
+        .iter()
+        .filter_map(|position| arrows.get(*position).map(|arrow| arrow.id))
+        .collect();
+    let cut_pairs: HashSet<(usize, usize)> = arrows
+        .iter()
+        .filter(|arrow| cut.contains(&arrow.id))
+        .map(|arrow| (arrow.from, arrow.to))
+        .collect();
     let mut edge_resolutions = Vec::with_capacity(connections.len());
     for connection in connections {
-        let from = first_positions.get(&connection.from);
-        let to = first_positions.get(&connection.to);
-        let respected = matches!((from, to), (Some(from), Some(to)) if from.iter().any(|a| to.iter().any(|b| a < b)));
-        let was_cut_for_cycle = positions
+        let was_cut = index
             .get(&connection.from)
-            .zip(positions.get(&connection.to))
-            .is_some_and(|(source, target)| source >= target);
+            .zip(index.get(&connection.to))
+            .is_some_and(|(from, to)| cut_pairs.contains(&(*from, *to)));
         edge_resolutions.push(EdgeResolution {
             connection_id: connection.id,
-            status: if respected {
-                EdgeResolutionStatus::Respected
-            } else {
+            status: if was_cut {
                 EdgeResolutionStatus::Overridden
-            },
-            reason: if respected {
-                None
-            } else if was_cut_for_cycle {
-                Some("cycle_resolution".to_string())
             } else {
-                Some("dominance_conflict".to_string())
+                EdgeResolutionStatus::Respected
             },
+            reason: was_cut.then(|| "cycle_resolution".to_string()),
         });
     }
     edge_resolutions.sort_by_key(|resolution| resolution.connection_id);
-    (output, edge_resolutions, warnings)
-}
 
-fn connected_components(
-    nodes: &[ResolvedNode],
-    edges: &[(ProjectPath, ProjectPath)],
-    layouts: &HashMap<ProjectPath, PieceLayout>,
-) -> Vec<Vec<ProjectPath>> {
-    let mut neighbors = HashMap::<ProjectPath, Vec<ProjectPath>>::new();
-    for node in nodes {
-        neighbors.entry(node.path.clone()).or_default();
-    }
-    for (from, to) in edges {
-        neighbors.entry(from.clone()).or_default().push(to.clone());
-        neighbors.entry(to.clone()).or_default().push(from.clone());
-    }
-    for values in neighbors.values_mut() {
-        values.sort();
-        values.dedup();
-    }
-
-    let mut remaining: HashSet<ProjectPath> = nodes.iter().map(|node| node.path.clone()).collect();
-    let mut components = Vec::new();
-    while let Some(seed) = remaining
+    let output = result
+        .occurrences
         .iter()
-        .min_by_key(|path| key(path, &layouts[*path]))
-        .cloned()
-    {
-        remaining.remove(&seed);
-        let mut stack = vec![seed];
-        let mut component = Vec::new();
-        while let Some(path) = stack.pop() {
-            component.push(path.clone());
-            if let Some(adjacent) = neighbors.get(&path) {
-                for neighbor in adjacent {
-                    if remaining.remove(neighbor) {
-                        stack.push(neighbor.clone());
-                    }
-                }
-            }
-        }
-        component.sort_by_key(|path| key(path, &layouts[path]));
-        components.push(component);
-    }
-    components.sort_by_key(|component| component.first().map(|path| key(path, &layouts[path])));
-    components
-}
-
-fn resolve_component(
-    component: &[ProjectPath],
-    edges: &[(ProjectPath, ProjectPath)],
-    nodes: &[ResolvedNode],
-) -> Vec<ProjectPath> {
-    let weights: HashMap<ProjectPath, usize> = nodes
-        .iter()
-        .map(|node| (node.path.clone(), node.weight))
+        .filter_map(|position| nodes.get(*position).map(|node| node.path.clone()))
         .collect();
-    let layouts: HashMap<ProjectPath, PieceLayout> = nodes
-        .iter()
-        .map(|node| (node.path.clone(), node.layout))
-        .collect();
-    let component_set: HashSet<ProjectPath> = component.iter().cloned().collect();
-    let mut outgoing = HashMap::<ProjectPath, Vec<ProjectPath>>::new();
-    let mut incoming = HashMap::<ProjectPath, Vec<ProjectPath>>::new();
-    for (from, to) in edges {
-        outgoing.entry(from.clone()).or_default().push(to.clone());
-        incoming.entry(to.clone()).or_default().push(from.clone());
-    }
-    for values in outgoing.values_mut().chain(incoming.values_mut()) {
-        values.sort_by_key(|path| key(path, &layouts[path]));
-    }
-
-    let is_conflict = |path: &ProjectPath| {
-        incoming.get(path).map_or(0, Vec::len) > 1 || outgoing.get(path).map_or(0, Vec::len) > 1
-    };
-    let mut starts: Vec<ProjectPath> = component
-        .iter()
-        .filter(|path| incoming.get(*path).map_or(0, Vec::len) == 0 || is_conflict(path))
-        .cloned()
-        .collect();
-    starts.sort_by_key(|path| key(path, &layouts[path]));
-
-    // Sources and junctions begin candidate paths. Starting a path at a junction
-    // lets outgoing chains compete with incoming chains at that same node.
-    let mut chains = Vec::<Vec<ProjectPath>>::new();
-    for start in starts {
-        let mut path = vec![start.clone()];
-        enumerate_chains(&start, &mut path, &outgoing, &mut chains);
-    }
-    if chains.is_empty() {
-        chains.extend(component.iter().map(|path| vec![path.clone()]));
-    }
-
-    chains.sort_by(|left, right| {
-        let left_score = first_chain_weight(left, &incoming, &outgoing, &weights);
-        let right_score = first_chain_weight(right, &incoming, &outgoing, &weights);
-        right_score
-            .cmp(&left_score)
-            .then_with(|| {
-                first_chain_y(left, &incoming, &outgoing, &layouts)
-                    .cmp(&first_chain_y(right, &incoming, &outgoing, &layouts))
-            })
-            .then_with(|| left.cmp(right))
-    });
-
-    let mut base_chains = Vec::<Vec<ProjectPath>>::new();
-    let mut insertions = BTreeMap::<(usize, usize), Vec<Vec<ProjectPath>>>::new();
-
-    for chain in chains {
-        let mut best_match: Option<(usize, usize, usize)> = None;
-        for (base_index, base) in base_chains.iter().enumerate() {
-            let common = common_suffix_len(base, &chain);
-            if common == 0 {
-                continue;
-            }
-            let base_offset = base.len() - common;
-            if best_match.map_or(true, |(_, _, best_common)| common > best_common) {
-                best_match = Some((base_index, base_offset, common));
-            }
-        }
-
-        if let Some((base_index, base_offset, common)) = best_match {
-            let prefix_len = chain.len() - common;
-            if prefix_len == 0 {
-                continue;
-            }
-            let insertion_position = if base_offset == 0 {
-                base_chains[base_index].len()
-            } else {
-                base_offset + 1
-            };
-            insertions
-                .entry((base_index, insertion_position))
-                .or_default()
-                .push(chain[..prefix_len].to_vec());
-        } else {
-            base_chains.push(chain);
-        }
-    }
-
-    let mut result = Vec::new();
-    for (base_index, base) in base_chains.iter().enumerate() {
-        for index in 0..base.len() {
-            result.push(base[index].clone());
-            if let Some(groups) = insertions.get(&(base_index, index + 1)) {
-                for group in groups {
-                    result.extend(group.iter().cloned());
-                }
-            }
-        }
-    }
-
-    result.retain(|path| component_set.contains(path));
-    result
-}
-
-fn enumerate_chains(
-    current: &ProjectPath,
-    path: &mut Vec<ProjectPath>,
-    outgoing: &HashMap<ProjectPath, Vec<ProjectPath>>,
-    output: &mut Vec<Vec<ProjectPath>>,
-) {
-    let next = outgoing.get(current).map(Vec::as_slice).unwrap_or(&[]);
-    if next.is_empty() {
-        output.push(path.clone());
-        return;
-    }
-    for neighbor in next {
-        if path.contains(neighbor) {
-            continue;
-        }
-        path.push(neighbor.clone());
-        enumerate_chains(neighbor, path, outgoing, output);
-        path.pop();
-    }
-}
-
-fn first_chain_weight(
-    chain: &[ProjectPath],
-    incoming: &HashMap<ProjectPath, Vec<ProjectPath>>,
-    outgoing: &HashMap<ProjectPath, Vec<ProjectPath>>,
-    weights: &HashMap<ProjectPath, usize>,
-) -> usize {
-    let Some(start) = chain.first() else {
-        return 0;
-    };
-    // The junction is the shared pivot, not part of any branch being measured.
-    let start_is_junction =
-        incoming.get(start).map_or(0, Vec::len) > 1 || outgoing.get(start).map_or(0, Vec::len) > 1;
-    let mut total = 0usize;
-    for (index, path) in chain.iter().enumerate() {
-        if index == 0 && start_is_junction {
-            continue;
-        }
-        if index > 0
-            && (incoming.get(path).map_or(0, Vec::len) > 1
-                || outgoing.get(path).map_or(0, Vec::len) > 1)
-        {
-            break;
-        }
-        total = total.saturating_add(weights.get(path).copied().unwrap_or(1));
-    }
-    total
-}
-
-fn first_chain_y(
-    chain: &[ProjectPath],
-    incoming: &HashMap<ProjectPath, Vec<ProjectPath>>,
-    outgoing: &HashMap<ProjectPath, Vec<ProjectPath>>,
-    layouts: &HashMap<ProjectPath, PieceLayout>,
-) -> OrdF64 {
-    let Some(start) = chain.first() else {
-        return OrdF64(0.0);
-    };
-    let start_is_junction =
-        incoming.get(start).map_or(0, Vec::len) > 1 || outgoing.get(start).map_or(0, Vec::len) > 1;
-    let path = if start_is_junction {
-        chain.get(1).unwrap_or(start)
-    } else {
-        start
-    };
-    OrdF64(layouts.get(path).map_or(0.0, |layout| layout.y))
-}
-
-fn common_suffix_len(left: &[ProjectPath], right: &[ProjectPath]) -> usize {
-    left.iter()
-        .rev()
-        .zip(right.iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count()
-}
-
-/// Deterministic topological extension. When a cycle remains, the smallest
-/// remaining piece is emitted and backward edges are removed from the working DAG.
-fn topological_extension(
-    nodes: &[ResolvedNode],
-    edges: &[(ProjectPath, ProjectPath)],
-    warnings: &mut Vec<ExportWarning>,
-) -> Vec<ProjectPath> {
-    let layouts: HashMap<ProjectPath, Key> = nodes
-        .iter()
-        .map(|node| (node.path.clone(), key(&node.path, &node.layout)))
-        .collect();
-    let mut indegree: HashMap<ProjectPath, usize> =
-        nodes.iter().map(|node| (node.path.clone(), 0)).collect();
-    let mut outgoing = HashMap::<ProjectPath, Vec<ProjectPath>>::new();
-    for (from, to) in edges {
-        if from == to || !indegree.contains_key(from) || !indegree.contains_key(to) {
-            continue;
-        }
-        *indegree.entry(to.clone()).or_default() += 1;
-        outgoing.entry(from.clone()).or_default().push(to.clone());
-    }
-    for values in outgoing.values_mut() {
-        values.sort_by_key(|path| layouts.get(path).cloned());
-    }
-
-    let mut ready = BTreeSet::<Key>::new();
-    let mut remaining: BTreeSet<Key> = nodes
-        .iter()
-        .map(|node| key(&node.path, &node.layout))
-        .collect();
-    for node in nodes {
-        if indegree.get(&node.path) == Some(&0) {
-            ready.insert(key(&node.path, &node.layout));
-        }
-    }
-
-    let mut result = Vec::with_capacity(nodes.len());
-    while !remaining.is_empty() {
-        let next = match ready.pop_first() {
-            Some(key) => key,
-            None => {
-                let Some(key) = remaining.first().cloned() else {
-                    break;
-                };
-                warnings.push(ExportWarning::CycleBroken {
-                    path: key.2.clone(),
-                });
-                key
-            }
-        };
-        remaining.remove(&next);
-        let path = next.2;
-        if let Some(targets) = outgoing.get(&path) {
-            for target in targets {
-                if let Some(degree) = indegree.get_mut(target) {
-                    *degree = degree.saturating_sub(1);
-                    if *degree == 0 {
-                        if let Some(key) = layouts.get(target) {
-                            ready.insert(key.clone());
-                        }
-                    }
-                }
-            }
-        }
-        result.push(path);
-    }
-    result
+    Ok((output, edge_resolutions, warnings))
 }

@@ -129,6 +129,22 @@ fn reading_flow(st: &ProjectState) -> ReadingOrderReport {
     resolve_reading_flow(st, &p("c")).expect("reading flow")
 }
 
+fn status_of(report: &ReadingOrderReport, id: u64) -> EdgeResolutionStatus {
+    report
+        .edge_resolutions
+        .iter()
+        .find(|edge| edge.connection_id == id)
+        .map(|edge| edge.status.clone())
+        .expect("edge resolution")
+}
+
+fn all_respected(report: &ReadingOrderReport) -> bool {
+    report
+        .edge_resolutions
+        .iter()
+        .all(|edge| edge.status == EdgeResolutionStatus::Respected)
+}
+
 #[test]
 fn spatial_and_alphabetical_order() {
     let (st, _rx) = canvas_state(
@@ -166,7 +182,9 @@ fn connections_follow_arrows_and_break_ties_by_position() {
 }
 
 #[test]
-fn reading_flow_includes_isolated_pieces_as_independent_components() {
+fn reading_flow_includes_isolated_pieces_as_independent_blocks() {
+    // The chain (weight 3) is a block; the island (weight 1) is another. Blocks go by the weight of their
+    // heaviest route, not by where the pieces lie on the canvas.
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -185,23 +203,26 @@ fn reading_flow_includes_isolated_pieces_as_independent_components() {
     assert_eq!(
         names(&report.paths),
         [
-            "untitled-2.md",
             "untitled.md",
             "untitled2.md",
-            "untitled-3.md"
-        ]
+            "untitled-3.md",
+            "untitled-2.md"
+        ],
+        "two arrows between the same pair are one adjacency, not a repetition"
     );
     assert!(report.warnings.iter().any(|warning| matches!(
         warning,
         ExportWarning::DisconnectedComponents { roots } if roots.len() == 2
     )));
+    assert!(all_respected(&report));
     let (export_paths, export_warnings) = order(&st, ExportOrdering::ReadingFlow);
     assert_eq!(export_paths, report.paths);
     assert_eq!(export_warnings, report.warnings);
 }
 
 #[test]
-fn reading_flow_prefers_the_longer_chain_at_a_merge() {
+fn reading_flow_covers_both_arrows_of_a_merge_by_repeating_the_merge() {
+    // Two routes reach `merge`: the heavier one goes first, and no arrow is sacrificed.
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -223,24 +244,17 @@ fn reading_flow_prefers_the_longer_chain_at_a_merge() {
             "long-start.md",
             "long-middle.md",
             "merge.md",
-            "short-start.md"
+            "short-start.md",
+            "merge.md"
         ]
     );
-    assert_eq!(
-        report
-            .edge_resolutions
-            .iter()
-            .find(|edge| edge.connection_id == 3)
-            .unwrap()
-            .status,
-        EdgeResolutionStatus::Overridden
-    );
+    assert!(all_respected(&report));
 }
 
 #[test]
-fn reading_flow_orders_components_by_their_topmost_then_leftmost_piece() {
-    // Four independent two-piece chains. Components are ordered by the
-    // `(y, x, path)` of their first piece; each component stays contiguous.
+fn reading_flow_orders_blocks_by_weight_then_smallest_id_never_by_position() {
+    // Four independent two-piece chains of equal weight. Their canvas positions say right, left, lower,
+    // last; the smallest id of each block says last, left, lower, right.
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -264,14 +278,14 @@ fn reading_flow_orders_components_by_their_topmost_then_leftmost_piece() {
     assert_eq!(
         names(&report.paths),
         [
-            "right-start.md",
-            "right-end.md",
+            "last-start.md",
+            "last-end.md",
             "left-start.md",
             "left-end.md",
             "lower-start.md",
             "lower-end.md",
-            "last-start.md",
-            "last-end.md",
+            "right-start.md",
+            "right-end.md",
         ]
     );
 }
@@ -297,7 +311,7 @@ fn reading_flow_uses_path_as_final_tie_breaker() {
 }
 
 #[test]
-fn reading_flow_reports_overridden_edges_on_their_connections() {
+fn reading_flow_respects_every_arrow_of_a_diamond_and_orders_blocks_by_weight() {
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -321,6 +335,7 @@ fn reading_flow_reports_overridden_edges_on_their_connections() {
         warning,
         ExportWarning::DisconnectedComponents { roots } if roots.len() == 2
     )));
+    // The diamond is balanced, so it is two complete routes; the heavier block (3 > 2) comes first.
     assert_eq!(
         names(&report.paths),
         [
@@ -329,28 +344,17 @@ fn reading_flow_reports_overridden_edges_on_their_connections() {
             "merge.md",
             "root.md",
             "right.md",
+            "merge.md",
             "other-start.md",
             "other-end.md"
         ]
     );
-    assert_eq!(
-        report
-            .edge_resolutions
-            .iter()
-            .find(|edge| edge.connection_id == 4)
-            .unwrap()
-            .status,
-        EdgeResolutionStatus::Overridden
-    );
-    assert!(report
-        .edge_resolutions
-        .iter()
-        .filter(|edge| edge.connection_id != 4)
-        .all(|edge| edge.status == EdgeResolutionStatus::Respected));
+    assert!(all_respected(&report), "no arrow is sacrificed");
 }
 
 #[test]
-fn reading_flow_uses_vertical_position_to_break_equal_chain_weights() {
+fn equal_route_weights_are_broken_by_ids_never_by_vertical_position() {
+    // x-* sit higher on the canvas than a-*, which used to put them first.
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -371,17 +375,20 @@ fn reading_flow_uses_vertical_position_to_break_equal_chain_weights() {
     assert_eq!(
         names(&report.paths),
         [
+            "a-start.md",
+            "a-middle.md",
+            "merge.md",
             "x-start.md",
             "x-middle.md",
-            "merge.md",
-            "a-start.md",
-            "a-middle.md"
+            "merge.md"
         ]
     );
 }
 
 #[test]
-fn reading_flow_compares_incoming_and_outgoing_chains_at_the_same_junction() {
+fn a_junction_repeats_its_tail_and_the_heavier_arm_meets_the_first_unit() {
+    // junction has two arrows in and one out (δ = 1): the outgoing chain is traversed twice, once per
+    // arriving arm. The heavier arm (incoming-middle, chain of 2) pairs with the first unit.
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -404,36 +411,22 @@ fn reading_flow_compares_incoming_and_outgoing_chains_at_the_same_junction() {
     assert_eq!(
         names(&report.paths),
         [
+            "incoming-start.md",
+            "incoming-middle.md",
             "junction.md",
             "outgoing-middle.md",
             "outgoing-end.md",
-            "incoming-start.md",
-            "incoming-middle.md",
-            "short-incoming.md"
+            "short-incoming.md",
+            "junction.md",
+            "outgoing-middle.md",
+            "outgoing-end.md"
         ]
     );
-    assert_eq!(
-        report
-            .edge_resolutions
-            .iter()
-            .find(|edge| edge.connection_id == 2)
-            .unwrap()
-            .status,
-        EdgeResolutionStatus::Overridden
-    );
-    assert_eq!(
-        report
-            .edge_resolutions
-            .iter()
-            .find(|edge| edge.connection_id == 5)
-            .unwrap()
-            .status,
-        EdgeResolutionStatus::Overridden
-    );
+    assert!(all_respected(&report));
 }
 
 #[test]
-fn a_junction_node_does_not_inflate_an_outgoing_chain_weight() {
+fn a_merge_into_a_single_continuation_repeats_only_what_follows() {
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -450,7 +443,6 @@ fn a_junction_node_does_not_inflate_an_outgoing_chain_weight() {
             (4, "short-incoming.md", "junction.md"),
         ],
     );
-
     let report = reading_flow(&st);
     assert_eq!(
         names(&report.paths),
@@ -458,28 +450,13 @@ fn a_junction_node_does_not_inflate_an_outgoing_chain_weight() {
             "incoming-start.md",
             "incoming-middle.md",
             "junction.md",
+            "outgoing.md",
             "short-incoming.md",
+            "junction.md",
             "outgoing.md",
         ]
     );
-    assert_eq!(
-        report
-            .edge_resolutions
-            .iter()
-            .find(|edge| edge.connection_id == 4)
-            .unwrap()
-            .status,
-        EdgeResolutionStatus::Overridden
-    );
-    assert_eq!(
-        report
-            .edge_resolutions
-            .iter()
-            .find(|edge| edge.connection_id == 3)
-            .unwrap()
-            .status,
-        EdgeResolutionStatus::Respected
-    );
+    assert!(all_respected(&report));
 }
 
 #[test]
@@ -516,20 +493,20 @@ fn directory_nodes_are_weighted_by_their_resolved_document_sequence() {
     .expect("populate");
     add_directories(&st, &["c", "c/section"]);
 
+    // The directory weighs 2 (its resolved sequence), so its route (2 + 1) outweighs single → merge (1 + 1)
+    // and goes first. Both arrows into `merge` are covered by repeating it.
     let report = reading_flow(&st);
     assert_eq!(
         names(&report.paths),
-        ["part-a.md", "part-b.md", "merge.md", "single.md"]
+        [
+            "part-a.md",
+            "part-b.md",
+            "merge.md",
+            "single.md",
+            "merge.md"
+        ]
     );
-    assert_eq!(
-        report
-            .edge_resolutions
-            .iter()
-            .find(|edge| edge.connection_id == 2)
-            .unwrap()
-            .status,
-        EdgeResolutionStatus::Overridden
-    );
+    assert!(all_respected(&report));
 }
 
 #[test]
@@ -632,7 +609,7 @@ fn disconnected_components_and_branches_are_deterministic() {
 }
 
 #[test]
-fn cycles_are_broken_at_smallest_position_and_reported() {
+fn cycles_are_broken_by_a_dfs_from_the_smallest_id_and_reported() {
     let (st, _rx) = canvas_state(
         "c",
         &[
@@ -643,16 +620,27 @@ fn cycles_are_broken_at_smallest_position_and_reported() {
         &[(1, "a.md", "b.md"), (2, "b.md", "a.md")],
     );
     let (o, w) = order(&st, ExportOrdering::Connections);
-    assert_eq!(o.len(), 3);
-    assert!(w.contains(&ExportWarning::CycleBroken { path: p("c/b.md") }));
+    // The DFS starts at a.md (smallest id): a → b is a tree edge, b → a closes the cycle and is removed.
+    assert!(w.contains(&ExportWarning::CycleBroken { path: p("c/a.md") }));
     assert!(w.iter().any(|warning| matches!(
         warning,
         ExportWarning::DisconnectedComponents { roots } if roots.len() == 2
     )));
     assert_eq!(
         names(&o),
-        ["b.md", "a.md", "c.md"],
-        "connected components are ordered by their topmost canvas position"
+        ["a.md", "b.md", "c.md"],
+        "positions play no part"
+    );
+    let report = reading_flow(&st);
+    assert_eq!(status_of(&report, 1), EdgeResolutionStatus::Respected);
+    assert_eq!(status_of(&report, 2), EdgeResolutionStatus::Overridden);
+    assert_eq!(
+        report
+            .edge_resolutions
+            .iter()
+            .find(|e| e.connection_id == 2)
+            .and_then(|e| e.reason.as_deref()),
+        Some("cycle_resolution")
     );
 }
 
@@ -936,14 +924,14 @@ fn export_wire_format_of_warnings() {
     let edge = EdgeResolution {
         connection_id: 7,
         status: EdgeResolutionStatus::Overridden,
-        reason: Some("dominance_conflict".into()),
+        reason: Some("cycle_resolution".into()),
     };
     assert_eq!(
         serde_json::to_value(edge).expect("edge resolution"),
         serde_json::json!({
             "connection_id": 7,
             "status": "overridden",
-            "reason": "dominance_conflict"
+            "reason": "cycle_resolution"
         })
     );
     let r = ExportReport {
@@ -1096,26 +1084,27 @@ impl Fixture {
 
 #[test]
 fn an_ignored_item_never_bridges_its_neighbours() {
-    // C sits above A, so only an invented A → C edge could put A first.
+    // z → b → c with b ignored. If the removed node bridged its neighbours the document would be
+    // `z c`; without invented arrows z and c are unrelated blocks, ordered by id: `c z`.
     let fx = Fixture::new();
     fx.canvas(
         "c",
         &[
-            ("a.md", 0.0, 100.0, false, "A"),
+            ("z.md", 0.0, 100.0, false, "Z"),
             ("b.md", 0.0, 50.0, true, "B"),
             ("c.md", 0.0, 0.0, false, "C"),
         ],
-        &[(1, "a.md", "b.md"), (2, "b.md", "c.md")],
+        &[(1, "z.md", "b.md"), (2, "b.md", "c.md")],
     );
-    assert_eq!(fx.flow("c"), ["c/c.md", "c/a.md"]);
+    assert_eq!(fx.flow("c"), ["c/c.md", "c/z.md"]);
     let (_, text) = fx.export_md("c", "o.md");
-    assert!(!text.contains('B') && text.find('C') < text.find('A'));
+    assert!(!text.contains('B') && text.find('C') < text.find('Z'));
     let report = resolve_reading_flow(&fx.st, &p("c")).expect("flow");
     assert!(
         report.edge_resolutions.is_empty(),
         "edges of ignored nodes are gone"
     );
-    // A and C really are unrelated now; that is all the graph may say.
+    // z and c really are unrelated now; that is all the graph may say.
     assert!(
         matches!(
             report.warnings.as_slice(),
@@ -1131,16 +1120,16 @@ fn restoring_an_ignored_item_brings_back_its_connections() {
     let fx = Fixture::new();
     let items = |ignored| {
         vec![
-            ("a.md", 0.0, 100.0, false, "A"),
+            ("z.md", 0.0, 100.0, false, "Z"),
             ("b.md", 0.0, 50.0, ignored, "B"),
             ("c.md", 0.0, 0.0, false, "C"),
         ]
     };
-    let conns = [(1, "a.md", "b.md"), (2, "b.md", "c.md")];
+    let conns = [(1, "z.md", "b.md"), (2, "b.md", "c.md")];
     fx.canvas("c", &items(true), &conns);
-    assert_eq!(fx.flow("c"), ["c/c.md", "c/a.md"]);
+    assert_eq!(fx.flow("c"), ["c/c.md", "c/z.md"]);
     fx.canvas("c", &items(false), &conns);
-    assert_eq!(fx.flow("c"), ["c/a.md", "c/b.md", "c/c.md"]);
+    assert_eq!(fx.flow("c"), ["c/z.md", "c/b.md", "c/c.md"]);
 }
 
 #[test]
@@ -1175,7 +1164,9 @@ fn an_ignored_directory_excludes_its_whole_subtree() {
         ],
         &[],
     );
-    assert_eq!(fx.flow(""), ["keep.md", "d/x.md", "d/inner/deep.md"]);
+    // No arrows: every item is a block of its own. `d` (2 documents) outweighs `keep.md` (1) and goes
+    // first; inside it, `inner` sorts before `x.md` by id.
+    assert_eq!(fx.flow(""), ["d/inner/deep.md", "d/x.md", "keep.md"]);
 }
 
 #[test]

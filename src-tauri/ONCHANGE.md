@@ -145,3 +145,16 @@ watcher behavior is written to be portable but only Linux ran); remote git over 
   ignored items by the frontend so they are not placed twice.
 - Known failing test that predates this work: `export::tests::markdown_joins_with_separator_and_normalizes_line_endings`
   (expects a `---` separator the code does not emit).
+
+
+## Linearization (new algorithm)
+
+- `export/linearize.rs` implements `Blueprint/Backend/Docs/Linearization-Spec.md`. It is pure (ids, weights, arrows in;
+  node occurrences out) and replaces the former chain/insertion heuristics in `order.rs`. Only `resolve_graph` calls it.
+- Positions (`y`, `x`) are not an input. They remain only in `ExportOrdering::Spatial`. Do not reintroduce them as a
+  tie-break: determinism under id-preserving renames is a tested property.
+- Costs are perturbed to `c·β^m + β^(m−i)` (section 5), which needs `~m·log2(m)` bits: `Fx` is a fixed-width two's-
+  complement integer sized from the graph. Changing the flow code means re-running the brute-force and the
+  residual-graph optimality tests in `linearize/tests.rs`.
+- No arrow is sacrificed. The only `overridden` edges are cycle edges (`cycle_resolution`); `dominance_conflict` no
+  longer exists. `Branch`/`Merge` warnings are declared but not emitted (a split or merge is normal now).

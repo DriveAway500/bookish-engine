@@ -40,8 +40,8 @@ export function ConnectionArrow({
   const active = selected || hovered || focused;
   const stroke = overridden ? "#dc4545" : active ? "var(--accent)" : "var(--faint)";
   const overrideDescription = overrideReason === "cycle_resolution"
-    ? "Ordering overridden to break a cycle"
-    : "Ordering overridden by chain dominance";
+    ? "Removed to break a cycle: this arrow does not affect the order"
+    : "Ordering overridden";
   const ah = 7 / zoom;
   const ax = l.end.x, ay = l.end.y, ang = l.angle;
   const head = `M${ax},${ay} L${ax - ah * Math.cos(ang - 0.45)},${ay - ah * Math.sin(ang - 0.45)} M${ax},${ay} L${ax - ah * Math.cos(ang + 0.45)},${ay - ah * Math.sin(ang + 0.45)}`;

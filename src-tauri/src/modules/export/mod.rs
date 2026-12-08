@@ -3,6 +3,7 @@
 
 mod bundle;
 mod docx;
+mod linearize;
 mod markdown;
 mod order;
 

@@ -1452,7 +1452,7 @@ arrows), and a Git repository. The backend provides:
 | **Canvas model** | Validated, versioned schema, deterministic JSON on disk, semantic diffs. Every folder — **including the project root** — can have a canvas. |
 | **App data in one place** | Everything the app writes (canvases, book settings) lives in the hidden `.mosaicplus/` folder at the project root; the author's folders contain only the author's files. |
 | **Git** | Init, status, commit, log, diff (with canvas-aware diffs), file history, blame, parallel checkout, restore with safety snapshot, clone, push, pull. |
-| **Export and reading order** | Markdown or DOCX, ordered by connections, spatial position, name or the generated *reading flow* (branches, merges and cycles are resolved and reported); table of contents and chapter numbering. |
+| **Export and reading order** | Markdown or DOCX, ordered by connections, spatial position, name or the generated *reading flow* (complete source-to-sink routes covering every arrow; merges and splits repeat documents, cycles are cut and reported); table of contents and chapter numbering. |
 | **Typed IPC** | 36 Tauri commands and 8 event channels with stable, machine-readable error codes. |
 
 Scale and quality: ~13.5k lines of Rust (12.5k in `src/`, 1k in `tests/`), `#![forbid(unsafe_code)]`, no
@@ -2122,38 +2122,43 @@ resolving the source, the export fails with `EXPORT` ("there are no documents to
     (nesting is limited to 128 levels, then `EXPORT`) and their weight is the number of documents they contain;
     folders without documents are skipped. Files that are not Markdown → `SkippedNonMarkdown` (only when a canvas
     lists them); `.md` pieces that are not loaded → `MissingDocument`; nothing left → `EmptyCanvas`.
-  * `Alphabetical`: by path. `Spatial`: reading order by `(y, x, path)`.
+  * `Alphabetical`: by path. `Spatial`: reading order by `(y, x, path)` (the only ordering that looks at positions).
   * `Connections` and `ReadingFlow` use the same resolver (an arrow means "next"); `ReadingFlow` exists so the Book
     domain can ask for the order together with the per-connection report.
 
-**The connection resolver.**
+**The connection resolver** (`export/linearize.rs`; specification: `Blueprint/Backend/Docs/Linearization-Spec.md`).
+Positions are never used: the only tie-break is the id of nodes (paths) and arrows (connection ids). The result is a
+function of the graph, the weights and the ids, never of storage or creation order.
 
-1. A deterministic topological order is computed first; if a cycle remains, the smallest remaining piece (by
-   `(y, x, path)`) is emitted and the backward edges are discarded → `CycleBroken`. Self-loops, duplicate edges and
-   edges to pieces that are not nodes are ignored.
-2. Remaining edges split the graph into **weakly connected components**. More than one → `DisconnectedComponents`.
-   Components are emitted in order of the `(y, x, path)` of their first piece and each stays contiguous.
-3. Inside a component, every path that starts at a source or at a *junction* (a piece with several incoming or
-   outgoing arrows) is a candidate **chain**. Chains are ranked by weight (documents on the chain up to the next
-   junction), then by the `y` of their first piece, then by path. The heaviest chain becomes the main line; a lighter
-   chain that merges into it is inserted **after the merge point**, so its own arrow into the merge is *overridden*.
-   Junction pieces can therefore appear more than once in the result (context for the branch).
-4. Pieces with several outgoing arrows → `Branch`; with several incoming → `Merge`.
+1. **Prepare.** Self-loops, edges to pieces that are not nodes and ignored pieces are dropped; several arrows between
+   the same pair are one adjacency (the smallest id names it and all of them share its status). Cycles are broken:
+   in each strongly connected component a DFS starts at the smallest path, follows arrows in id order, and the back
+   edges are removed → `CycleBroken` (path = the component's smallest piece) and the arrow is `overridden` with
+   reason `cycle_resolution`. These are the only arrows that are not respected.
+2. **Routes.** The document is a family of complete source-to-sink routes covering every arrow at minimum total length:
+   a minimum-cost flow with lower bounds (exact integer arithmetic, canonical optimum = lexicographically smallest
+   flow by arrow id). A node can appear several times: a merge repeats what follows it, a split repeats what precedes
+   it, and a balanced graph repeats nothing beyond its degrees. There is no cap on repetition and no arrow is sacrificed;
+   in an optimal family no two routes are equal, so there are at most `|E|` routes and `|E|·|V|` occurrences.
+3. **Order.** At each node the arriving and leaving units are paired by weight (heavy arms meet heavy arms, ties by
+   id). Routes are sorted by `(−weight, node ids)`. Each weakly connected component is a block, blocks are sorted by
+   `(−heaviest route weight, smallest id)`; more than one block → `DisconnectedComponents`. Folder nodes are replaced
+   by their own resolved sequence afterwards, so inner resolutions are never redone.
 
 **Warnings** (`ExportWarning`, wire `{ "kind": "...", ... }`):
 
 | `kind` | Fields |
 |---|---|
 | `missing_document`, `skipped_non_markdown`, `empty_canvas`, `cycle_broken` | `path` |
-| `branch` | `path`, `targets[]` |
-| `merge` | `path`, `sources[]` |
+| `branch` | `path`, `targets[]` (declared, not emitted: a split is normal and is covered by repetition) |
+| `merge` | `path`, `sources[]` (declared, not emitted, same reason) |
 | `disconnected_components` | `roots[]` (one representative piece per component) |
 
 **Reading-order report** (`canvas_reading_order`): `ReadingOrderReport { paths, warnings, edge_resolutions }`.
 `paths` are the Markdown document occurrences in reading order (folders expanded, paths may repeat).
 `edge_resolutions` has one `{ connection_id, status: "respected" | "overridden", reason }` per connection of the
-requested canvas, sorted by id; `reason` is `"cycle_resolution"` when the arrow was cut to break a cycle and
-`"dominance_conflict"` when a heavier chain won; it is `null` for respected arrows. The frontend paints overridden
+requested canvas, sorted by id; `reason` is `"cycle_resolution"` when the arrow was cut to break a cycle (the only
+case in which an arrow is not respected) and `null` otherwise. The frontend paints overridden
 arrows differently.
 
 **Report:** `ExportReport { documents, total_bytes, warnings }` (`total_bytes` = size of the output file).
