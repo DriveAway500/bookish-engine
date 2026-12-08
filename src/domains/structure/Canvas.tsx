@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DndContext, PointerSensor, useSensor, useSensors, type DragEndEvent, type DragMoveEvent, type DragStartEvent } from "@dnd-kit/core";
-import { ChevronRight, FileUp, ImagePlus } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { useProjectStore, useStructureStore, useUiConfigStore } from "@/state";
 import { useCanvasActions, useFileOps, useImport, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
 import { listenFileDrop } from "@/platform/fileDrop";
@@ -30,7 +30,7 @@ export function Canvas() {
   const selectFolder = useSelectFolder();
   const ops = useFileOps();
   const { createPieceAt, addExistingPiece } = useCanvasActions();
-  const { importImages, importMarkdown, importDropped } = useImport();
+  const { importDropped } = useImport();
 
   const surface = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ x: 0, y: 0, zoom: 1 });
@@ -396,8 +396,6 @@ export function Canvas() {
         </nav>
         <div className="flex items-center gap-0.5">
           {loading && <Spinner className="mr-2" />}
-          <button type="button" onClick={() => void importImages()} title="Import images (PNG, JPG, WebP, GIF) into this folder" className="flex h-8 items-center gap-1.5 rounded px-2 text-xs text-muted hover:bg-hover hover:text-fg"><ImagePlus size={14} />Images</button>
-          <button type="button" onClick={() => void importMarkdown()} title="Import Markdown files into this folder" className="flex h-8 items-center gap-1.5 rounded px-2 text-xs text-muted hover:bg-hover hover:text-fg"><FileUp size={14} />Markdown</button>
         </div>
       </div>
 
@@ -407,7 +405,7 @@ export function Canvas() {
         <div ref={emptySurface} data-canvas-drop {...dropProps} className={`canvas-dots flex flex-1 flex-col items-center justify-center gap-2 ${dropActive ? "ring-2 ring-inset ring-accent" : ""}`}>
           <EmptyState title="Nothing on this canvas yet" action={<Button variant="primary" onClick={() => void ops.newFile(folder)}>+ New file</Button>} />
           <p className="text-xs text-muted">Drag Markdown files or non-empty directories from the tree to move them into this folder and add them here.</p>
-          <p className="text-xs text-muted">Or import images and Markdown files from your computer with the buttons above, or drop them here.</p>
+          <p className="text-xs text-muted">Or import images and Markdown files from your computer with the + menu in the file tree, or drop them here.</p>
         </div>
       ) : (
         <div

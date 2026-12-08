@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, FileText, Folder, FolderOpen, Image as ImageIcon, LayoutGrid, MoreHorizontal, Plus } from "lucide-react";
+import { ChevronDown, ChevronRight, ExternalLink, FileText, FileUp, Folder, FolderOpen, Image as ImageIcon, LayoutGrid, MoreHorizontal, Plus } from "lucide-react";
 import type { DragEvent, KeyboardEvent } from "react";
 import { useEditorStore, useProjectStore, useStructureStore, type DirEntryDto } from "@/state";
-import { useFileOps, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
-import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrigger, Menu, MenuContent, MenuItem, MenuTrigger } from "@/shared/ui/menu";
+import { useFileOps, useImport, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
+import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrigger, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/shared/ui/menu";
 import { Button } from "@/shared/ui/button";
 import { Dialog, DialogContent } from "@/shared/ui/dialog";
 import { Input, StatusDot } from "@/shared/ui/misc";
@@ -51,6 +51,9 @@ export function FolderTree() {
   const selectFolder = useSelectFolder();
   const openFile = useOpenFile();
   const ops = useFileOps();
+  const { importImages, importMarkdown } = useImport();
+  // Interim: opens the image picker, then the Markdown picker. Replace with a single picker in useImport.
+  const importFiles = async () => { await importImages(); await importMarkdown(); };
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<NameDialog | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Node | null>(null);
@@ -291,6 +294,8 @@ export function FolderTree() {
           <MenuContent align="end">
             <MenuItem onSelect={() => setDialog({ title: "New folder", initial: "new-folder", submit: (value) => ops.newFolder(target, value) })}>New folder</MenuItem>
             <MenuItem onSelect={() => setDialog({ title: "New file", initial: "untitled.md", submit: (value) => ops.newFile(target, value) })}>New file</MenuItem>
+            <MenuSeparator />
+            <MenuItem onSelect={() => void importFiles()}><FileUp size={14} />Import files…</MenuItem>
           </MenuContent>
         </Menu>
       </div>
