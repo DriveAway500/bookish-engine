@@ -14,7 +14,7 @@ The canvas is a finite directed acyclic graph $G = (V, E)$. Cycles are removed b
 - **Route.** A path $(v_0, \ldots, v_k)$ with $v_0 \in S$, $v_k \in T$, and every consecutive pair in $E$. Every arrow lies on at least one route, because $G$ is finite and acyclic.
 - **Family.** A finite multiset $\mathcal{P}$ of routes. The document is $D = p_1 \cdot p_2 \cdot \ldots \cdot p_k$, the concatenation of its routes in a fixed order.
 - **Occurrence.** A position $(i, j)$ in $D$: route $i$, place $j$. Its node is $\nu(i, j)$. Two occurrences of the same node are the same document, not copies. There is no deduplication by node ID.
-- **Weight of a route.** $W(p) = \sum \omega$ over its occurrences. Cost of a family: $\kappa(\mathcal{P}) = \sum_{p} W(p) = \sum_{v} \omega(v)\,\operatorname{occ}(v)$, which is the length of the flattened text.
+- **Weight of a route.** $W(p) = \sum \omega$ over its occurrences. Cost of a family: $\kappa(\mathcal{P}) = \sum_{p} W(p) = \sum_{v} \omega(v)\,\mathrm{occ}(v)$, which is the length of the flattened text.
 
 ## 2. Problem
 
@@ -29,7 +29,7 @@ There is no cap on occurrences, so no arrow is sacrificed. The only edges report
 Let $f(e)$ be the number of routes through arrow $e$. A family is a flow, and a flow is a family:
 
 - Any admissible family gives an integer $f \geq 1$ with conservation at every node outside $S \cup T$.
-- Conversely, any integer $f \geq 1$ with conservation decomposes into $k = \sum_{v \in S} \operatorname{out}_f(v)$ routes. Acyclicity guarantees the decomposition has no closed loops.
+- Conversely, any integer $f \geq 1$ with conservation decomposes into $k = \sum_{v \in S} \mathrm{out}_f(v)$ routes. Acyclicity guarantees the decomposition has no closed loops.
 
 A unit of flow on $e = (u, v)$ adds one occurrence of $v$, and one more of $u$ if $u$ is a source. With
 
@@ -56,7 +56,7 @@ $$
 
 a minimum-cost flow with lower bounds. Its constraint matrix is a network matrix, so an integral optimum exists and the problem is polynomial.
 
-**Excess form.** Write $f = 1 + g$ with $g \geq 0$, and $\delta(v) = d^{-}(v) - d^{+}(v)$. Conservation becomes $\operatorname{out}_g(v) - \operatorname{in}_g(v) = \delta(v)$ at internal nodes:
+**Excess form.** Write $f = 1 + g$ with $g \geq 0$, and $\delta(v) = d^{-}(v) - d^{+}(v)$. Conservation becomes $\mathrm{out}_g(v) - \mathrm{in}_g(v) = \delta(v)$ at internal nodes:
 
 - A node with $\delta > 0$ (more arrows in than out) must push $\delta$ extra units forward. In reading terms, an extra route arrives at $v$ and must continue to a sink, repeating everything downstream.
 - A node with $\delta < 0$ (a split) must receive $-\delta$ extra units, supplied by a source or by a surplus node. In reading terms, the part before the split is repeated.
@@ -66,7 +66,7 @@ The base cost $\sum c(e)$ is paid by $f \equiv 1$. The optimum adds the cheapest
 
 ## 4. Properties of an optimal family
 
-1. **Lower bound.** Every admissible family has $\operatorname{occ}(v) \geq \max(d^{-}(v), d^{+}(v), 1)$, because an occurrence has at most one predecessor and one successor. The bound holds with equality at every node when the graph is balanced (next property).
+1. **Lower bound.** Every admissible family has $\mathrm{occ}(v) \geq \max(d^{-}(v), d^{+}(v), 1)$, because an occurrence has at most one predecessor and one successor. The bound holds with equality at every node when the graph is balanced (next property).
 2. **Balanced graphs.** If $\delta(v) = 0$ at every internal node, $f \equiv 1$ is optimal, nothing is repeated beyond the degrees, and
    $$\kappa^{*} = \sum_e c(e) + \sum_{v\text{ isolated}} \omega(v).$$
 3. **No redundant route.** In an optimal family every route has an arrow that no other route covers. Otherwise deleting the route keeps coverage and lowers $\kappa$, since $\omega > 0$. Hence no two routes are identical, there are at most $|E|$ routes, and $|D| \leq |E|\cdot|V|$ occurrences. Repetition grows polynomially, never exponentially.
@@ -98,7 +98,7 @@ $$
 with max over an empty set equal to $0$. $B(u)$ is the heaviest chain arriving at $u$, $F(w)$ the heaviest chain leaving $w$.
 
 1. **Units.** At a node $v$ each arrow $e$ contributes $f^{*}(e)$ units, numbered $j = 1, \ldots, f^{*}(e)$. In-units and out-units are equal in number at every internal node.
-2. **Pairing.** Sort the in-units of $v$ by $(-B(\mathrm{tail}(e)), \operatorname{id}(e), j)$ and the out-units by $(-F(\mathrm{head}(e)), \operatorname{id}(e), j)$. The $k$-th in-unit continues into the $k$-th out-unit. Heavy arms meet heavy arms, in-arms and out-arms are ranked on the same weight scale, and ties fall to IDs.
+2. **Pairing.** Sort the in-units of $v$ by $(-B(\mathrm{tail}(e)), \mathrm{id}(e), j)$ and the out-units by $(-F(\mathrm{head}(e)), \mathrm{id}(e), j)$. The $k$-th in-unit continues into the $k$-th out-unit. Heavy arms meet heavy arms, in-arms and out-arms are ranked on the same weight scale, and ties fall to IDs.
 3. **Tracing.** Each out-unit of a source starts a route. Follow the pairings until a sink ends it.
 4. **Route order.** Sort routes by $(-W(p), \text{sequence of node IDs}, \text{lexicographic})$. A prefix tie is impossible because routes end at sinks, and identical routes do not exist by property 3, so the order is total.
 5. **Components.** Each weakly connected component forms one block. Blocks are ordered by (negative weight of the heaviest route, smallest node ID). Routes sit inside their block in the order of step 4.
