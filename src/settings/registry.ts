@@ -59,7 +59,21 @@ export interface SettingsPageDefinition {
   subcategory?: string;
   title: string;
   settings: SettingDefinition[];
+  custom?: "git";
+  keywords?: readonly string[];
 }
+
+export const CUSTOM_SETTINGS_PAGES: readonly SettingsPageDefinition[] = [
+  {
+    id: settingsPageId("Version Control", "Git"),
+    category: "Version Control",
+    subcategory: "Git",
+    title: "Git",
+    settings: [],
+    custom: "git",
+    keywords: ["repository", "remote", "origin", "push", "pull", "commit", "author"],
+  },
+];
 
 export function settingsPageId(category: string, subcategory?: string): string {
   const key = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -113,4 +127,23 @@ export function searchSettings(query: string): SettingDefinition[] {
   return SETTINGS_SEARCH_INDEX
     .filter((entry) => terms.every((term) => entry.searchableText.includes(term)))
     .map((entry) => entry.setting);
+}
+
+export type SettingsSearchResult =
+  | { kind: "setting"; setting: SettingDefinition }
+  | { kind: "page"; page: SettingsPageDefinition };
+
+export function searchSettingsAndPages(query: string): SettingsSearchResult[] {
+  const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return [];
+  const settingResults = searchSettings(query).map((setting) => ({ kind: "setting" as const, setting }));
+  const pageResults = CUSTOM_SETTINGS_PAGES
+    .filter((page) => {
+      const searchableText = [page.title, page.category, page.subcategory ?? "", ...(page.keywords ?? [])]
+        .join(" ")
+        .toLocaleLowerCase();
+      return terms.every((term) => searchableText.includes(term));
+    })
+    .map((page) => ({ kind: "page" as const, page }));
+  return [...pageResults, ...settingResults];
 }

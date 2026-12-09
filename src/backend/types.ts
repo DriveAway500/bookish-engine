@@ -92,6 +92,19 @@ export interface GitStatus {
   untracked: ProjectPath[];
 }
 
+export interface GitRemote {
+  name: string;
+  url: string;
+  contains_credentials: boolean;
+}
+
+export interface GitRemoteConfig {
+  remotes: GitRemote[];
+  explicit_default: string | null;
+  effective_default: string | null;
+  default_is_valid: boolean;
+}
+
 export interface PieceMove {
   path: ProjectPath;
   from: [number, number];

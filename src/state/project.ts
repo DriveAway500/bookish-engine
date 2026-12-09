@@ -27,6 +27,7 @@ interface ProjectState {
   removeRecentProject: (path: string) => Promise<void>;
   flush: () => Promise<void>;
   setAuthor: (a: Author) => void;
+  updateAuthorIdentity: (name: string, email: string) => void;
   createFile: (path: string) => Promise<void>;
   createFolder: (path: string) => Promise<void>;
   renamePath: (from: string, to: string) => Promise<void>;
@@ -122,6 +123,10 @@ export const useProjectStore = create<ProjectState>()(
         setAuthor: (author) => {
           set({ author });
           useUiConfigStore.getState().updateSettings({ authorName: author.name, authorEmail: author.email });
+        },
+        updateAuthorIdentity: (authorName, authorEmail) => {
+          useUiConfigStore.getState().updateSettings({ authorName, authorEmail });
+          set({ author: authorName.trim() && authorEmail.trim() ? { name: authorName, email: authorEmail } : null });
         },
 
         createFile: async (path) => { await fileApi.create(path); await refreshTreeSafe(); },

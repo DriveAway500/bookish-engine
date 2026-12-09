@@ -3,16 +3,18 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { X } from "lucide-react";
 import {
   buildSettingsPages,
-  searchSettings,
+  CUSTOM_SETTINGS_PAGES,
+  searchSettingsAndPages,
   settingsPageId,
-  type SettingDefinition,
+  type SettingsSearchResult,
 } from "@/settings/registry";
 import { useSettings } from "@/settings/useSettings";
 import { SettingsNav } from "./SettingsNav";
 import { SettingsPage } from "./SettingsPage";
 import { SettingsSearch } from "./SettingsSearch";
+import { GitSettingsPage } from "./GitSettingsPage";
 
-const PAGES = buildSettingsPages();
+const PAGES = [...buildSettingsPages(), ...CUSTOM_SETTINGS_PAGES];
 
 export function SettingsWindow({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const [activePageId, setActivePageId] = useState(PAGES[0]?.id ?? "");
@@ -23,7 +25,7 @@ export function SettingsWindow({ open, onOpenChange }: { open: boolean; onOpenCh
   const { values, set, reset, resetCategory } = useSettings();
 
   const activePage = PAGES.find((page) => page.id === activePageId) ?? PAGES[0];
-  const results = useMemo(() => searchSettings(query), [query]);
+  const results = useMemo(() => searchSettingsAndPages(query), [query]);
 
   useEffect(() => {
     if (!highlightedId || !open) return;
@@ -39,7 +41,13 @@ export function SettingsWindow({ open, onOpenChange }: { open: boolean; onOpenCh
     };
   }, [activePageId, highlightedId, open]);
 
-  const selectSearchResult = (setting: SettingDefinition) => {
+  const selectSearchResult = (result: SettingsSearchResult) => {
+    if (result.kind === "page") {
+      setActivePageId(result.page.id);
+      setQuery("");
+      return;
+    }
+    const setting = result.setting;
     setActivePageId(settingsPageId(setting.category, setting.subcategory));
     setQuery("");
     setHighlightedId(setting.id);
@@ -105,14 +113,18 @@ export function SettingsWindow({ open, onOpenChange }: { open: boolean; onOpenCh
             </aside>
 
             {activePage ? (
-              <SettingsPage
-                page={activePage}
-                values={values}
-                onChange={set}
-                onReset={reset}
-                onResetCategory={resetCategory}
-                highlightedId={highlightedId}
-              />
+              activePage.custom === "git" ? (
+                <GitSettingsPage />
+              ) : (
+                <SettingsPage
+                  page={activePage}
+                  values={values}
+                  onChange={set}
+                  onReset={reset}
+                  onResetCategory={resetCategory}
+                  highlightedId={highlightedId}
+                />
+              )
             ) : (
               <div className="flex flex-1 items-center justify-center text-sm text-muted">No settings are registered.</div>
             )}

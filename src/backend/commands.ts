@@ -11,6 +11,7 @@ import type {
   ExportOptions,
   ExportReport,
   GitStatus,
+  GitRemoteConfig,
   LineRange,
   ConflictResolution,
   FileDto,
@@ -130,6 +131,26 @@ export const gitApi = {
     return invokeBackend("git_status");
   },
 
+  remoteConfig(): Promise<GitRemoteConfig> {
+    return invokeBackend("git_remote_config");
+  },
+
+  addRemote(name: string, url: string): Promise<void> {
+    return invokeBackend("git_remote_add", { name, url });
+  },
+
+  setRemoteUrl(name: string, url: string): Promise<void> {
+    return invokeBackend("git_remote_set_url", { name, url });
+  },
+
+  removeRemote(name: string): Promise<void> {
+    return invokeBackend("git_remote_remove", { name });
+  },
+
+  setDefaultRemote(name: string): Promise<void> {
+    return invokeBackend("git_remote_set_default", { name });
+  },
+
   commit(message: string, author: Author): Promise<CommitInfo> {
     return invokeBackend("git_commit", {
       message,
@@ -175,12 +196,12 @@ export const gitApi = {
     return invokeBackend("git_clone", { url, dest: destination });
   },
 
-  push(remote = "origin"): Promise<PushReport> {
-    return invokeBackend("git_push", { remote });
+  push(): Promise<PushReport> {
+    return invokeBackend("git_push");
   },
 
-  pull(remote = "origin"): Promise<PullReport> {
-    return invokeBackend("git_pull", { remote });
+  pull(): Promise<PullReport> {
+    return invokeBackend("git_pull");
   },
 };
 
