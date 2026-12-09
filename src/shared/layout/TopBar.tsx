@@ -1,15 +1,15 @@
-import { useState } from "react";
-import { ChevronDown, MoreHorizontal, RefreshCw, SlidersHorizontal } from "lucide-react";
-import { useProjectStore, useUiConfigStore } from "@/state";
+import { useEffect, useState } from "react";
+import { ChevronDown, RefreshCw, SlidersHorizontal } from "lucide-react";
+import { useProjectStore } from "@/state";
 import { useFileOps, useProjectPicker, useSync } from "@/hooks";
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from "@/shared/ui/menu";
 import { Avatar, Kbd, StatusDot } from "@/shared/ui/misc";
 import { SearchPalette } from "@/shared/search/SearchPalette";
-import { SettingsModal } from "@/shared/settings/SettingsModal";
+import { SettingsWindow } from "@/shared/settings-window/SettingsWindow";
 import { CloneDialog } from "./CloneDialog";
 
 const SHORTCUTS: [string, string][] = [
-  ["Focus search", "⌘ K"], ["Close tab", "Middle-click"], ["Create piece on canvas", "Double-click"],
+  ["Focus search", "⌘ K"], ["Open settings", "⌘ / Ctrl + ,"], ["Close tab", "Middle-click"], ["Create piece on canvas", "Double-click"],
   ["Multi-select pieces", "⌘ / Ctrl + click"], ["Compare two versions", "⌘ / Ctrl + click"], ["Zoom canvas", "Ctrl + wheel"],
 ];
 
@@ -25,6 +25,17 @@ export function TopBar() {
   const [clone, setClone] = useState(false);
   const [settings, setSettings] = useState(false);
   const dot = sync.state === "conflict" ? "red" : ["ahead", "behind", "diverged", "no-remote"].includes(sync.state) ? "amber" : "green";
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key === ",") {
+        event.preventDefault();
+        setSettings(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   return (
     <header className="flex h-12 shrink-0 items-center gap-4 border-b border-border bg-bg px-5">
@@ -45,15 +56,9 @@ export function TopBar() {
       <SearchPalette onOpenSettings={() => setSettings(true)} />
 
       <div className="flex items-center gap-1">
-        <Menu>
-          <MenuTrigger className={iconBtn} aria-label="Keyboard shortcuts"><SlidersHorizontal size={16} /></MenuTrigger>
-          <MenuContent align="end" className="min-w-[260px]">
-            <MenuLabel>Keyboard shortcuts</MenuLabel>
-            {SHORTCUTS.map(([a, k]) => (
-              <div key={a} className="flex items-center justify-between px-2 py-1.5 text-[13px]"><span>{a}</span><Kbd>{k}</Kbd></div>
-            ))}
-          </MenuContent>
-        </Menu>
+        <button type="button" onClick={() => setSettings(true)} className={iconBtn} aria-label="Settings" title="Settings">
+          <SlidersHorizontal size={16} />
+        </button>
 
         <Menu>
           <MenuTrigger className={`${iconBtn} relative`} aria-label="Sync">
@@ -71,25 +76,19 @@ export function TopBar() {
 
         <Menu>
           <MenuTrigger className="ml-1 rounded-full" aria-label="Account"><Avatar name={author?.name} size={26} /></MenuTrigger>
-          <MenuContent align="end">
+          <MenuContent align="end" className="min-w-[280px]">
             <MenuLabel>{author ? `${author.name}` : "No author configured"}</MenuLabel>
-            <MenuItem onSelect={() => setSettings(true)}>Settings…</MenuItem>
-          </MenuContent>
-        </Menu>
-
-        <Menu>
-          <MenuTrigger className={iconBtn} aria-label="More"><MoreHorizontal size={16} /></MenuTrigger>
-          <MenuContent align="end">
-            <MenuItem onSelect={() => setSettings(true)}>Settings…</MenuItem>
-            <MenuItem onSelect={() => { const u = useUiConfigStore.getState(); u.setTheme(document.documentElement.classList.contains("dark") ? "light" : "dark"); }}>Toggle dark theme</MenuItem>
             <MenuSeparator />
-            <MenuItem onSelect={() => void closeProject()}>Close project</MenuItem>
+            <MenuLabel>Keyboard shortcuts</MenuLabel>
+            {SHORTCUTS.map(([a, k]) => (
+              <div key={a} className="flex items-center justify-between px-2 py-1.5 text-[13px]"><span>{a}</span><Kbd>{k}</Kbd></div>
+            ))}
           </MenuContent>
         </Menu>
       </div>
 
       <CloneDialog open={clone} onOpenChange={setClone} />
-      <SettingsModal open={settings} onOpenChange={setSettings} />
+      <SettingsWindow open={settings} onOpenChange={setSettings} />
     </header>
   );
 }
