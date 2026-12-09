@@ -95,9 +95,3 @@ export function groupBlocks(source: string, blocks: Block[], segments?: SourceSe
   flush();
   return chunks;
 }
-
-/** Synchronous convenience for small sources. */
-export function splitChunks(source: string, segments?: SourceSegment[], fallbackBaseDir = ""): Chunk[] | null {
-  const blocks = scanBlocks(source);
-  return blocks ? groupBlocks(source, blocks, segments, fallbackBaseDir) : null;
-}

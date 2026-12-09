@@ -7,9 +7,7 @@ export const isImage = (p: string) => /\.(png|jpe?g|webp|gif)$/i.test(p);
 /** Files that are Canvas items: Markdown documents and images. */
 export const isCanvasFile = (p: string) => isMarkdown(p) || isImage(p);
 export const isHidden = (p: string) => p.split("/").some((s) => s.startsWith("."));
-export const stripExt = (p: string) => p.replace(/\.[^./]+$/, "");
 export const segments = (p: string) => p.split("/").filter(Boolean);
-export const isInside = (path: string, folder: string) => (folder === "" ? true : path.startsWith(folder + "/"));
 export const isDirectChild = (path: string, folder: string) => dirname(path) === folder;
 
 /** Breadcrumb like `MANUSCRIPT / ACT-1 / CHAPTER-1.MD`. */

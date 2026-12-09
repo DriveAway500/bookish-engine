@@ -5,13 +5,6 @@ export const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs));
 
 export const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
 
-export function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
-  let t: ReturnType<typeof setTimeout> | undefined;
-  const d = (...a: A) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
-  d.cancel = () => clearTimeout(t);
-  return d;
-}
-
 export function initials(name: string | undefined | null): string {
   if (!name) return "··";
   const parts = name.trim().split(/\s+/);

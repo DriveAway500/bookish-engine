@@ -101,7 +101,7 @@ function SegmentedControl({ setting, value, onChange, labelId }: SettingControlP
   );
 }
 
-function ColorControl({ value, onChange, labelId }: SettingControlProps) {
+function ColorControl({ setting, value, onChange, labelId }: SettingControlProps) {
   return (
     <input
       type="color"
