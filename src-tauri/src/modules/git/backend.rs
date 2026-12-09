@@ -61,6 +61,30 @@ pub struct GitStatus {
     pub untracked: Vec<ProjectPath>,
 }
 
+/// A configured remote with credentials removed from its display URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitRemote {
+    /// Configured remote name.
+    pub name: String,
+    /// Sanitized URL suitable for display.
+    pub url: String,
+    /// Whether user information or authentication data was removed.
+    pub contains_credentials: bool,
+}
+
+/// Repository remotes and the explicit/effective MosaicPlus default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct GitRemoteConfig {
+    /// All configured remotes.
+    pub remotes: Vec<GitRemote>,
+    /// Explicit MosaicPlus default, if configured.
+    pub explicit_default: Option<String>,
+    /// Effective remote, including the legacy `origin` fallback.
+    pub effective_default: Option<String>,
+    /// Whether the explicit default is absent or points to an existing remote.
+    pub default_is_valid: bool,
+}
+
 impl GitStatus {
     /// Number of changed paths (what the "not yet versioned" indicator shows).
     pub fn total(&self) -> usize {
@@ -194,10 +218,20 @@ pub trait GitBackend: Send + Sync {
     fn checkout_parallel(&self, commit: &CommitId, dest: &Path) -> MosaicResult<()>;
     /// Restores the working tree to `commit` (snapshot first; HEAD does not move).
     fn restore(&self, commit: &CommitId) -> MosaicResult<()>;
+    /// Lists remotes and resolves the effective MosaicPlus default.
+    fn remote_config(&self) -> MosaicResult<GitRemoteConfig>;
+    /// Adds a new remote after validating its name and URL.
+    fn add_remote(&self, name: &str, url: &str) -> MosaicResult<()>;
+    /// Updates an existing remote URL.
+    fn set_remote_url(&self, name: &str, url: &str) -> MosaicResult<()>;
+    /// Removes a remote and clears a matching explicit default.
+    fn remove_remote(&self, name: &str) -> MosaicResult<()>;
+    /// Selects an existing remote as the explicit MosaicPlus default.
+    fn set_default_remote(&self, name: &str) -> MosaicResult<()>;
     /// Clones `url` into `dest`.
     fn clone_repo(&self, url: &str, dest: &Path, auth: GitAuth) -> MosaicResult<()>;
     /// Pushes the current branch.
-    fn push(&self, remote: &str, auth: GitAuth) -> MosaicResult<PushReport>;
+    fn push(&self, auth: GitAuth) -> MosaicResult<PushReport>;
     /// Fetches and integrates the remote branch.
-    fn pull(&self, remote: &str, auth: GitAuth) -> MosaicResult<PullReport>;
+    fn pull(&self, auth: GitAuth) -> MosaicResult<PullReport>;
 }

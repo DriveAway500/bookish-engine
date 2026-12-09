@@ -12,7 +12,7 @@ use parking_lot::{Mutex, RwLock};
 
 use super::backend::{
     Author, BlameLine, CommitId, CommitInfo, CredentialsProvider, DiffResult, GitAuth, GitBackend,
-    GitStatus, LineRange, PullReport, PushReport,
+    GitRemote, GitRemoteConfig, GitStatus, LineRange, PullReport, PushReport,
 };
 use super::diff::diff_trees;
 use crate::modules::error::{MosaicError, MosaicResult};
@@ -20,6 +20,7 @@ use crate::modules::paths::ProjectPath;
 
 const TEMP_EXCLUDE: &str = ".mosaic-tmp-*";
 const MAX_AUTH_ATTEMPTS: usize = 2;
+const DEFAULT_REMOTE_KEY: &str = "mosaicplus.defaultRemote";
 
 fn g(op: &'static str) -> impl Fn(git2::Error) -> MosaicError {
     move |e| MosaicError::git(op, e.message())
@@ -168,6 +169,177 @@ fn branch_name(repo: &Repository) -> Option<String> {
             .ok()
             .and_then(|r| r.symbolic_target().map(str::to_owned))
             .and_then(|t| t.strip_prefix("refs/heads/").map(str::to_owned)),
+    }
+}
+
+fn sanitize_remote_url(url: &str) -> (String, bool) {
+    let Some(scheme_end) = url.find("://") else {
+        if let Some(colon) = url.find(':') {
+            let authority = &url[..colon];
+            if let Some(at) = authority.rfind('@') {
+                return (url[at + 1..].to_string(), true);
+            }
+        }
+        return (url.to_string(), false);
+    };
+
+    let authority_start = scheme_end + 3;
+    let authority_end = url[authority_start..]
+        .find(['/', '?', '#'])
+        .map(|offset| authority_start + offset)
+        .unwrap_or(url.len());
+    let authority = &url[authority_start..authority_end];
+    let mut contains_credentials = false;
+    let authority = if let Some(at) = authority.rfind('@') {
+        contains_credentials = true;
+        &authority[at + 1..]
+    } else {
+        authority
+    };
+    let mut sanitized = format!("{}{}", &url[..authority_start], authority);
+    let remainder = &url[authority_end..];
+    if let Some((query, fragment)) = remainder.split_once('#') {
+        sanitized.push_str(&sanitize_remote_query(query, &mut contains_credentials));
+        if !fragment.is_empty() {
+            contains_credentials = true;
+            sanitized.push_str("#<redacted>");
+        }
+    } else {
+        sanitized.push_str(&sanitize_remote_query(remainder, &mut contains_credentials));
+    }
+    (sanitized, contains_credentials)
+}
+
+fn sanitize_remote_query(query: &str, was_sanitized: &mut bool) -> String {
+    let Some((path, query)) = query.split_once('?') else {
+        return query.to_string();
+    };
+    let sanitized: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            let (key, _) = pair.split_once('=').unwrap_or((pair, ""));
+            let key_lower = key.to_ascii_lowercase();
+            if [
+                "token",
+                "password",
+                "passwd",
+                "secret",
+                "credential",
+                "auth",
+            ]
+            .iter()
+            .any(|sensitive| key_lower.contains(sensitive))
+            {
+                *was_sanitized = true;
+                format!("{key}=<redacted>")
+            } else {
+                pair.to_string()
+            }
+        })
+        .collect();
+    format!("{path}?{}", sanitized.join("&"))
+}
+
+fn reject_embedded_credentials(url: &str, op: &'static str) -> MosaicResult<()> {
+    let sanitized = sanitize_remote_url(url);
+    let has_user_info = url
+        .find("://")
+        .and_then(|scheme_end| {
+            let start = scheme_end + 3;
+            let end = url[start..]
+                .find(['/', '?', '#'])
+                .map(|offset| start + offset)
+                .unwrap_or(url.len());
+            Some(url[start..end].contains('@'))
+        })
+        .unwrap_or(false);
+    if has_user_info || sanitized.1 && url.contains('?') {
+        return Err(MosaicError::git(
+            op,
+            "remote URLs must not contain embedded credentials; configure Git authentication separately",
+        ));
+    }
+    Ok(())
+}
+
+fn configured_default_remote(
+    repo: &Repository,
+    op: &'static str,
+) -> MosaicResult<(Option<String>, Option<String>, bool)> {
+    let config = repo
+        .config()
+        .map_err(g(op))?
+        .open_level(git2::ConfigLevel::Local)
+        .map_err(g(op))?;
+    let explicit = match config.get_string(DEFAULT_REMOTE_KEY) {
+        Ok(remote) => Some(remote),
+        Err(error) if error.code() == ErrorCode::NotFound => None,
+        Err(error) => return Err(g(op)(error)),
+    };
+    if let Some(remote) = explicit.as_deref() {
+        let valid = repo.find_remote(remote).is_ok();
+        return Ok((explicit.clone(), valid.then(|| remote.to_string()), valid));
+    }
+    let fallback = repo
+        .find_remote("origin")
+        .is_ok()
+        .then(|| "origin".to_string());
+    Ok((None, fallback, true))
+}
+
+fn effective_default_remote(repo: &Repository, op: &'static str) -> MosaicResult<String> {
+    let (explicit, effective, valid) = configured_default_remote(repo, op)?;
+    if !valid {
+        return Err(MosaicError::git(
+            op,
+            format!(
+                "configured default remote '{}' does not exist; update Git settings",
+                explicit.unwrap_or_default()
+            ),
+        ));
+    }
+    effective.ok_or_else(|| {
+        MosaicError::git(
+            op,
+            "no remote is configured; add a remote in Git settings before synchronizing",
+        )
+    })
+}
+
+fn validated_remote_url(url: &str, op: &'static str) -> MosaicResult<()> {
+    if url.trim().is_empty() {
+        return Err(MosaicError::git(op, "remote URL cannot be empty"));
+    }
+    reject_embedded_credentials(url, op)?;
+    git2::Remote::create_detached(url)
+        .map(|_| ())
+        .map_err(|error| MosaicError::git(op, format!("invalid remote URL: {}", error.message())))
+}
+
+fn pull_merge_branch(repo: &Repository, branch: &str) -> MosaicResult<String> {
+    let config = repo.config().map_err(g("pull"))?;
+    let merge_key = format!("branch.{branch}.merge");
+    let merge_ref = match config.get_string(&merge_key) {
+        Ok(value) => Some(value),
+        Err(error) if error.code() == ErrorCode::NotFound => None,
+        Err(error) => return Err(g("pull")(error)),
+    };
+    match merge_ref {
+        Some(value) => value
+            .strip_prefix("refs/heads/")
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                MosaicError::git(
+                    "pull",
+                    format!("branch merge target '{value}' is not a usable refs/heads target"),
+                )
+            }),
+        None if !branch.is_empty() => Ok(branch.to_string()),
+        None => Err(MosaicError::git(
+            "pull",
+            "no deterministic remote merge target is configured for the current branch",
+        )),
     }
 }
 
@@ -557,7 +729,102 @@ impl GitBackend for Git2Backend {
         Ok(())
     }
 
+    fn remote_config(&self) -> MosaicResult<GitRemoteConfig> {
+        let repo = self.repo("git remotes")?;
+        let names = repo.remotes().map_err(g("git remotes"))?;
+        let mut remotes = Vec::with_capacity(names.len());
+        for name in names.iter().flatten() {
+            let remote = repo.find_remote(name).map_err(g("git remotes"))?;
+            let (url, contains_credentials) = sanitize_remote_url(remote.url().unwrap_or_default());
+            remotes.push(GitRemote {
+                name: name.to_string(),
+                url,
+                contains_credentials,
+            });
+        }
+        let (explicit_default, effective_default, default_is_valid) =
+            configured_default_remote(&repo, "git remotes")?;
+        Ok(GitRemoteConfig {
+            remotes,
+            explicit_default,
+            effective_default,
+            default_is_valid,
+        })
+    }
+
+    fn add_remote(&self, name: &str, url: &str) -> MosaicResult<()> {
+        let repo = self.repo("add remote")?;
+        if !git2::Remote::is_valid_name(name) {
+            return Err(MosaicError::git("add remote", "invalid remote name"));
+        }
+        validated_remote_url(url, "add remote")?;
+        if repo.find_remote(name).is_ok() {
+            return Err(MosaicError::git(
+                "add remote",
+                format!("remote '{name}' already exists"),
+            ));
+        }
+        repo.remote(name, url).map_err(g("add remote"))?;
+        Ok(())
+    }
+
+    fn set_remote_url(&self, name: &str, url: &str) -> MosaicResult<()> {
+        let repo = self.repo("update remote")?;
+        if repo.find_remote(name).is_err() {
+            return Err(MosaicError::git(
+                "update remote",
+                format!("remote '{name}' does not exist"),
+            ));
+        }
+        validated_remote_url(url, "update remote")?;
+        repo.remote_set_url(name, url).map_err(g("update remote"))
+    }
+
+    fn remove_remote(&self, name: &str) -> MosaicResult<()> {
+        let repo = self.repo("remove remote")?;
+        if repo.find_remote(name).is_err() {
+            return Err(MosaicError::git(
+                "remove remote",
+                format!("remote '{name}' does not exist"),
+            ));
+        }
+        repo.remote_delete(name).map_err(g("remove remote"))?;
+        let mut config = repo
+            .config()
+            .map_err(g("remove remote"))?
+            .open_level(git2::ConfigLevel::Local)
+            .map_err(g("remove remote"))?;
+        match config.get_string(DEFAULT_REMOTE_KEY) {
+            Ok(default) if default == name => {
+                config
+                    .remove(DEFAULT_REMOTE_KEY)
+                    .map_err(g("remove remote"))?;
+            }
+            Ok(_) => {}
+            Err(error) if error.code() == ErrorCode::NotFound => {}
+            Err(error) => return Err(g("remove remote")(error)),
+        }
+        Ok(())
+    }
+
+    fn set_default_remote(&self, name: &str) -> MosaicResult<()> {
+        let repo = self.repo("set default remote")?;
+        if repo.find_remote(name).is_err() {
+            return Err(MosaicError::git(
+                "set default remote",
+                format!("remote '{name}' does not exist"),
+            ));
+        }
+        repo.config()
+            .map_err(g("set default remote"))?
+            .open_level(git2::ConfigLevel::Local)
+            .map_err(g("set default remote"))?
+            .set_str(DEFAULT_REMOTE_KEY, name)
+            .map_err(g("set default remote"))
+    }
+
     fn clone_repo(&self, url: &str, dest: &Path, auth: GitAuth) -> MosaicResult<()> {
+        reject_embedded_credentials(url, "clone")?;
         let auth = self.resolve_auth(url, auth)?;
         let mut fo = FetchOptions::new();
         fo.remote_callbacks(Self::callbacks(auth));
@@ -569,15 +836,16 @@ impl GitBackend for Git2Backend {
         Ok(())
     }
 
-    fn push(&self, remote_name: &str, auth: GitAuth) -> MosaicResult<PushReport> {
-        let auth = self.resolve_auth(remote_name, auth)?;
+    fn push(&self, auth: GitAuth) -> MosaicResult<PushReport> {
         let repo = self.repo("push")?;
+        let remote_name = effective_default_remote(&repo, "push")?;
+        let auth = self.resolve_auth(&remote_name, auth)?;
         let branch =
             branch_name(&repo).ok_or_else(|| MosaicError::git("push", "no current branch"))?;
         let head =
             head_commit(&repo).ok_or_else(|| MosaicError::git("push", "nothing to push yet"))?;
         let mut remote = repo
-            .find_remote(remote_name)
+            .find_remote(&remote_name)
             .map_err(|_| MosaicError::git("push", format!("no such remote: {remote_name}")))?;
 
         let tracking = repo
@@ -606,7 +874,7 @@ impl GitBackend for Git2Backend {
             po.remote_callbacks(cb);
             remote
                 .push(&[spec.as_str()], Some(&mut po))
-                .map_err(|e| remote_err("push", remote_name, e))?;
+                .map_err(|e| remote_err("push", &remote_name, e))?;
         }
         if let Some(msg) = rejected.borrow_mut().take() {
             return Err(MosaicError::git(
@@ -620,8 +888,7 @@ impl GitBackend for Git2Backend {
         })
     }
 
-    fn pull(&self, remote_name: &str, auth: GitAuth) -> MosaicResult<PullReport> {
-        let auth = self.resolve_auth(remote_name, auth)?;
+    fn pull(&self, auth: GitAuth) -> MosaicResult<PullReport> {
         let dirty = self.status()?;
         if dirty.total() > 0 {
             return Err(MosaicError::git(
@@ -630,18 +897,21 @@ impl GitBackend for Git2Backend {
             ));
         }
         let repo = self.repo("pull")?;
+        let remote_name = effective_default_remote(&repo, "pull")?;
+        let auth = self.resolve_auth(&remote_name, auth)?;
         let branch =
             branch_name(&repo).ok_or_else(|| MosaicError::git("pull", "no current branch"))?;
+        let merge_branch = pull_merge_branch(&repo, &branch)?;
         let mut remote = repo
-            .find_remote(remote_name)
+            .find_remote(&remote_name)
             .map_err(|_| MosaicError::git("pull", format!("no such remote: {remote_name}")))?;
-        let tracking = format!("refs/remotes/{remote_name}/{branch}");
-        let spec = format!("+refs/heads/{branch}:{tracking}");
+        let tracking = format!("refs/remotes/{remote_name}/{merge_branch}");
+        let spec = format!("+refs/heads/{merge_branch}:{tracking}");
         let mut fo = FetchOptions::new();
         fo.remote_callbacks(Self::callbacks(auth));
         remote
             .fetch(&[spec.as_str()], Some(&mut fo), None)
-            .map_err(|e| remote_err("pull", remote_name, e))?;
+            .map_err(|e| remote_err("pull", &remote_name, e))?;
 
         let their_oid = match repo.find_reference(&tracking).ok().and_then(|r| r.target()) {
             Some(o) => o,
@@ -1053,13 +1323,183 @@ mod tests {
     }
 
     #[test]
+    fn remote_management_and_default_resolution_are_repository_local() {
+        let (dir, git) = init();
+        assert_eq!(git.remote_config().expect("config").effective_default, None);
+
+        let first = tempfile::tempdir().expect("first");
+        bare_remote(first.path());
+        let first_url = first.path().to_string_lossy().into_owned();
+        git.add_remote("origin", &first_url).expect("add origin");
+        assert_eq!(
+            git.remote_config()
+                .expect("fallback")
+                .effective_default
+                .as_deref(),
+            Some("origin")
+        );
+
+        let second = tempfile::tempdir().expect("second");
+        bare_remote(second.path());
+        let second_url = second.path().to_string_lossy().into_owned();
+        git.add_remote("backup", &second_url).expect("add backup");
+        git.set_default_remote("backup").expect("set default");
+        let config = git.remote_config().expect("configured");
+        assert_eq!(config.explicit_default.as_deref(), Some("backup"));
+        assert_eq!(config.effective_default.as_deref(), Some("backup"));
+
+        let local = Repository::open(dir.path())
+            .expect("repo")
+            .config()
+            .expect("config");
+        assert_eq!(
+            local.get_string(DEFAULT_REMOTE_KEY).expect("local value"),
+            "backup"
+        );
+        git.set_remote_url("backup", &first_url)
+            .expect("update URL");
+        assert_eq!(git.remote_config().expect("updated").remotes.len(), 2);
+        assert!(git.add_remote("backup", &first_url).is_err());
+        assert!(git.add_remote("bad name", &first_url).is_err());
+        assert!(git.add_remote("empty", "  ").is_err());
+        assert!(git
+            .add_remote("credentials", "https://user:secret@example.com/repo")
+            .is_err());
+
+        git.remove_remote("backup")
+            .expect("remove selected default");
+        assert_eq!(
+            git.remote_config()
+                .expect("origin fallback")
+                .effective_default
+                .as_deref(),
+            Some("origin")
+        );
+        assert!(git.remove_remote("missing").is_err());
+        git.remove_remote("origin").expect("remove origin");
+        assert_eq!(
+            git.remote_config().expect("no remote").effective_default,
+            None
+        );
+    }
+
+    #[test]
+    fn remote_config_reports_invalid_explicit_default_without_fallback() {
+        let (_dir, git) = init();
+        let remote = tempfile::tempdir().expect("remote");
+        bare_remote(remote.path());
+        git.add_remote("origin", &remote.path().to_string_lossy())
+            .expect("origin");
+        Repository::open(git.root.read().as_ref().expect("root"))
+            .expect("repo")
+            .config()
+            .expect("config")
+            .open_level(git2::ConfigLevel::Local)
+            .expect("local config")
+            .set_str(DEFAULT_REMOTE_KEY, "missing")
+            .expect("set invalid default");
+        let config = git.remote_config().expect("query");
+        assert_eq!(config.explicit_default.as_deref(), Some("missing"));
+        assert_eq!(config.effective_default, None);
+        assert!(!config.default_is_valid);
+        assert!(git.push(GitAuth::None).is_err());
+    }
+
+    #[test]
+    fn remote_urls_are_sanitized_without_modifying_repository_config() {
+        let (_dir, git) = init();
+        let raw_url = "https://user:secret@example.com/repo?access_token=hidden";
+        Repository::open(git.root.read().as_ref().expect("root"))
+            .expect("repo")
+            .remote("origin", raw_url)
+            .expect("remote");
+        let config = git.remote_config().expect("config");
+        assert_eq!(
+            config.remotes[0].url,
+            "https://example.com/repo?access_token=<redacted>"
+        );
+        assert!(config.remotes[0].contains_credentials);
+        assert_eq!(
+            Repository::open(git.root.read().as_ref().expect("root"))
+                .expect("repo")
+                .find_remote("origin")
+                .expect("remote")
+                .url(),
+            Some(raw_url),
+            "reading settings must not rewrite existing configuration"
+        );
+        assert_eq!(
+            sanitize_remote_url("git@github.com:org/repo").0,
+            "github.com:org/repo"
+        );
+    }
+
+    #[test]
+    fn pull_uses_default_transport_and_configured_merge_target() {
+        let origin_dir = tempfile::tempdir().expect("origin");
+        let chosen_dir = tempfile::tempdir().expect("chosen");
+        bare_remote(origin_dir.path());
+        bare_remote(chosen_dir.path());
+        let (dir, git) = init();
+        let origin_url = origin_dir.path().to_string_lossy().into_owned();
+        let chosen_url = chosen_dir.path().to_string_lossy().into_owned();
+        git.add_remote("origin", &origin_url)
+            .expect("origin remote");
+        git.add_remote("chosen", &chosen_url)
+            .expect("chosen remote");
+
+        put(dir.path(), "note.md", "base");
+        git.commit("base", &author()).expect("base");
+        git.set_default_remote("chosen").expect("select chosen");
+        git.push(GitAuth::None).expect("push base to chosen");
+        let repo = Repository::open(dir.path()).expect("repo");
+        repo.find_remote("origin")
+            .expect("origin")
+            .push(&["refs/heads/main:refs/heads/main"], None)
+            .expect("seed origin");
+
+        let parent = tempfile::tempdir().expect("parent");
+        let source_path = parent.path().join("source");
+        git.clone_repo(&chosen_url, &source_path, GitAuth::None)
+            .expect("clone chosen");
+        let source = Git2Backend::new();
+        source.open_or_init(&source_path).expect("open source");
+        put(&source_path, "note.md", "from chosen");
+        source
+            .commit("chosen update", &author())
+            .expect("commit chosen");
+        source.push(GitAuth::None).expect("push chosen");
+
+        let mut config = repo.config().expect("config");
+        config
+            .set_str("branch.main.remote", "origin")
+            .expect("tracking remote");
+        config
+            .set_str("branch.main.merge", "refs/heads/main")
+            .expect("merge target");
+        let report = git.pull(GitAuth::None).expect("pull selected transport");
+        assert!(report.updated);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("note.md")).expect("content"),
+            "from chosen"
+        );
+        assert_eq!(
+            repo.config()
+                .expect("config")
+                .get_string("branch.main.remote")
+                .expect("unchanged tracking"),
+            "origin"
+        );
+    }
+
+    #[test]
     fn push_clone_and_fast_forward_pull() {
         let (remote_dir, dir, git, url) = remote_with_clone();
         put(dir.path(), "a.md", "one");
         git.commit("c1", &author()).expect("c1");
         put(dir.path(), "a.md", "two");
         git.commit("c2", &author()).expect("c2");
-        let r = git.push("origin", GitAuth::None).expect("push");
+        let r = git.push(GitAuth::None).expect("push");
         assert_eq!(
             r,
             PushReport {
@@ -1067,7 +1507,7 @@ mod tests {
                 commits_pushed: 2
             }
         );
-        let again = git.push("origin", GitAuth::None).expect("push again");
+        let again = git.push(GitAuth::None).expect("push again");
         assert_eq!(
             again,
             PushReport {
@@ -1075,10 +1515,22 @@ mod tests {
                 commits_pushed: 0
             }
         );
+        Repository::open(dir.path())
+            .expect("repo")
+            .config()
+            .expect("config")
+            .set_str(DEFAULT_REMOTE_KEY, "nope")
+            .expect("invalid explicit default");
         assert!(matches!(
-            git.push("nope", GitAuth::None),
+            git.push(GitAuth::None),
             Err(MosaicError::Git { .. })
         ));
+        Repository::open(dir.path())
+            .expect("repo")
+            .config()
+            .expect("config")
+            .remove(DEFAULT_REMOTE_KEY)
+            .expect("clear invalid default");
 
         // second clone, then fast-forward pull after a new push
         let parent = tempfile::tempdir().expect("p");
@@ -1095,8 +1547,8 @@ mod tests {
 
         put(dir.path(), "a.md", "three");
         git.commit("c3", &author()).expect("c3");
-        git.push("origin", GitAuth::None).expect("push3");
-        let pr = other.pull("origin", GitAuth::None).expect("pull");
+        git.push(GitAuth::None).expect("push3");
+        let pr = other.pull(GitAuth::None).expect("pull");
         assert_eq!(
             pr,
             PullReport {
@@ -1109,7 +1561,7 @@ mod tests {
             std::fs::read_to_string(dest.join("a.md")).expect("r"),
             "three"
         );
-        let up = other.pull("origin", GitAuth::None).expect("pull again");
+        let up = other.pull(GitAuth::None).expect("pull again");
         assert!(!up.updated);
         drop(remote_dir);
     }
@@ -1119,10 +1571,10 @@ mod tests {
         let (_remote, dir, git, _url) = remote_with_clone();
         put(dir.path(), "a.md", "one");
         git.commit("c1", &author()).expect("c1");
-        git.push("origin", GitAuth::None).expect("push");
+        git.push(GitAuth::None).expect("push");
         put(dir.path(), "a.md", "dirty");
         assert!(matches!(
-            git.pull("origin", GitAuth::None),
+            git.pull(GitAuth::None),
             Err(MosaicError::Git { .. })
         ));
     }
@@ -1133,7 +1585,7 @@ mod tests {
         put(dir.path(), "a.md", "base\n");
         put(dir.path(), "b.md", "base\n");
         git.commit("base", &author()).expect("base");
-        git.push("origin", GitAuth::None).expect("push");
+        git.push(GitAuth::None).expect("push");
 
         let parent = tempfile::tempdir().expect("p");
         let dest = parent.path().join("other");
@@ -1145,10 +1597,10 @@ mod tests {
         // Clean diverge: different files.
         put(dir.path(), "b.md", "from first\n");
         git.commit("first edits b", &author()).expect("c");
-        git.push("origin", GitAuth::None).expect("push");
+        git.push(GitAuth::None).expect("push");
         put(&dest, "c.md", "from other\n");
         other.commit("other adds c", &author()).expect("c");
-        let merged = other.pull("origin", GitAuth::None).expect("merge");
+        let merged = other.pull(GitAuth::None).expect("merge");
         assert!(merged.updated && merged.conflicts.is_empty());
         assert_eq!(
             std::fs::read_to_string(dest.join("b.md")).expect("r"),
@@ -1160,15 +1612,13 @@ mod tests {
         // Conflicting diverge: both edit a.md.
         put(dir.path(), "a.md", "first version\n");
         git.commit("first edits a", &author()).expect("c");
-        git.push("origin", GitAuth::None).expect("push");
+        git.push(GitAuth::None).expect("push");
         put(&dest, "a.md", "other version\n");
         let head_before = other.log(1, 0).expect("log")[0].id.clone();
         other.commit("other edits a", &author()).expect("c");
         let head_before_pull = other.log(1, 0).expect("log")[0].id.clone();
         assert_ne!(head_before, head_before_pull);
-        let report = other
-            .pull("origin", GitAuth::None)
-            .expect("pull reports conflict");
+        let report = other.pull(GitAuth::None).expect("pull reports conflict");
         assert!(!report.updated);
         assert_eq!(report.conflicts, vec![pp("a.md")]);
         // clean state: not mid-merge, file untouched, HEAD unchanged
@@ -1207,11 +1657,11 @@ mod tests {
             .expect("remote");
         put(dir.path(), "a.md", "x");
         git.commit("c", &author()).expect("c");
-        git.push("origin", GitAuth::None).expect("push");
+        git.push(GitAuth::None).expect("push");
         assert_eq!(provider.0.load(Ordering::SeqCst), 1);
-        git.pull("origin", GitAuth::None).expect("pull");
+        git.pull(GitAuth::None).expect("pull");
         assert_eq!(provider.0.load(Ordering::SeqCst), 2);
-        git.push("origin", GitAuth::Token { token: "t".into() })
+        git.push(GitAuth::Token { token: "t".into() })
             .expect("explicit");
         assert_eq!(
             provider.0.load(Ordering::SeqCst),
@@ -1279,7 +1729,7 @@ mod tests {
         let s = git.status().expect("s");
         assert_eq!((s.upstream.clone(), s.ahead, s.behind), (None, 2, 0));
 
-        git.push("origin", GitAuth::None).expect("push");
+        git.push(GitAuth::None).expect("push");
         let s = git.status().expect("s");
         assert_eq!(
             (s.upstream.as_deref(), s.ahead, s.behind),
@@ -1291,7 +1741,7 @@ mod tests {
         assert_eq!(git.status().expect("s").ahead, 1);
 
         // behind: a second clone pushes, the first fetches without merging
-        git.push("origin", GitAuth::None).expect("push c3");
+        git.push(GitAuth::None).expect("push c3");
         let parent = tempfile::tempdir().expect("p");
         let other_dir = parent.path().join("other");
         git.clone_repo(&url.to_string_lossy(), &other_dir, GitAuth::None)
@@ -1300,7 +1750,7 @@ mod tests {
         other.open_or_init(&other_dir).expect("open");
         put(&other_dir, "b.md", "from other");
         other.commit("other", &author()).expect("c");
-        other.push("origin", GitAuth::None).expect("push");
+        other.push(GitAuth::None).expect("push");
         let repo = Repository::open(dir.path()).expect("o");
         repo.find_remote("origin")
             .expect("remote")

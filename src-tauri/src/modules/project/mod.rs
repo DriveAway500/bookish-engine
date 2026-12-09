@@ -276,6 +276,36 @@ impl Project {
         .await
     }
 
+    /// Lists repository remotes and resolves the effective MosaicPlus default.
+    pub async fn remote_config(&self) -> MosaicResult<crate::modules::git::GitRemoteConfig> {
+        let g = self.git.clone();
+        blocking(move || g.remote_config()).await
+    }
+
+    /// Adds a validated repository remote.
+    pub async fn add_remote(&self, name: &str, url: &str) -> MosaicResult<()> {
+        let (g, name, url) = (self.git.clone(), name.to_string(), url.to_string());
+        blocking(move || g.add_remote(&name, &url)).await
+    }
+
+    /// Updates a repository remote URL.
+    pub async fn set_remote_url(&self, name: &str, url: &str) -> MosaicResult<()> {
+        let (g, name, url) = (self.git.clone(), name.to_string(), url.to_string());
+        blocking(move || g.set_remote_url(&name, &url)).await
+    }
+
+    /// Removes a repository remote and clears a matching default.
+    pub async fn remove_remote(&self, name: &str) -> MosaicResult<()> {
+        let (g, name) = (self.git.clone(), name.to_string());
+        blocking(move || g.remove_remote(&name)).await
+    }
+
+    /// Selects an existing remote as the MosaicPlus default.
+    pub async fn set_default_remote(&self, name: &str) -> MosaicResult<()> {
+        let (g, name) = (self.git.clone(), name.to_string());
+        blocking(move || g.set_default_remote(&name)).await
+    }
+
     /// Flushes pending edits, then commits everything.
     pub async fn commit(&self, message: &str, author: &Author) -> MosaicResult<CommitInfo> {
         self.flush().await?;
@@ -349,19 +379,19 @@ impl Project {
     }
 
     /// Pushes the current branch.
-    pub async fn push(&self, remote: &str) -> MosaicResult<PushReport> {
-        let (g, r) = (self.git.clone(), remote.to_string());
-        let report = blocking(move || g.push(&r, GitAuth::None)).await?;
+    pub async fn push(&self) -> MosaicResult<PushReport> {
+        let g = self.git.clone();
+        let report = blocking(move || g.push(GitAuth::None)).await?;
         self.status_notify.notify_one();
         Ok(report)
     }
 
     /// Pulls and integrates the remote branch, then reconciles memory and
     /// merges any in-memory conflicts into the report.
-    pub async fn pull(&self, remote: &str) -> MosaicResult<PullReport> {
+    pub async fn pull(&self) -> MosaicResult<PullReport> {
         self.flush().await?;
-        let (g, r) = (self.git.clone(), remote.to_string());
-        let mut report = blocking(move || g.pull(&r, GitAuth::None)).await?;
+        let g = self.git.clone();
+        let mut report = blocking(move || g.pull(GitAuth::None)).await?;
         if report.updated {
             self.resync_memory().await?;
         }

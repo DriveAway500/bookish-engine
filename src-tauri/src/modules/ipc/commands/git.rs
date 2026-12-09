@@ -94,6 +94,38 @@ pub async fn git_restore(state: AppState<'_>, commit: String) -> CmdResult<()> {
     current(&state).await?.restore(&CommitId(commit)).await
 }
 
+/// Configured remotes and the effective MosaicPlus default.
+#[tauri::command]
+pub async fn git_remote_config(
+    state: AppState<'_>,
+) -> CmdResult<crate::modules::git::GitRemoteConfig> {
+    current(&state).await?.remote_config().await
+}
+
+/// Adds a repository remote.
+#[tauri::command]
+pub async fn git_remote_add(state: AppState<'_>, name: String, url: String) -> CmdResult<()> {
+    current(&state).await?.add_remote(&name, &url).await
+}
+
+/// Updates a repository remote URL.
+#[tauri::command]
+pub async fn git_remote_set_url(state: AppState<'_>, name: String, url: String) -> CmdResult<()> {
+    current(&state).await?.set_remote_url(&name, &url).await
+}
+
+/// Removes a repository remote.
+#[tauri::command]
+pub async fn git_remote_remove(state: AppState<'_>, name: String) -> CmdResult<()> {
+    current(&state).await?.remove_remote(&name).await
+}
+
+/// Sets the repository's MosaicPlus default remote.
+#[tauri::command]
+pub async fn git_remote_set_default(state: AppState<'_>, name: String) -> CmdResult<()> {
+    current(&state).await?.set_default_remote(&name).await
+}
+
 /// Clones a repository (no open project needed).
 #[tauri::command]
 pub async fn git_clone(state: AppState<'_>, url: String, dest: String) -> CmdResult<()> {
@@ -106,12 +138,12 @@ pub async fn git_clone(state: AppState<'_>, url: String, dest: String) -> CmdRes
 
 /// Pushes the current branch.
 #[tauri::command]
-pub async fn git_push(state: AppState<'_>, remote: String) -> CmdResult<PushReport> {
-    current(&state).await?.push(&remote).await
+pub async fn git_push(state: AppState<'_>) -> CmdResult<PushReport> {
+    current(&state).await?.push().await
 }
 
 /// Pulls and integrates the remote branch.
 #[tauri::command]
-pub async fn git_pull(state: AppState<'_>, remote: String) -> CmdResult<PullReport> {
-    current(&state).await?.pull(&remote).await
+pub async fn git_pull(state: AppState<'_>) -> CmdResult<PullReport> {
+    current(&state).await?.pull().await
 }

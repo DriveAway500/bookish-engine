@@ -381,7 +381,7 @@ async fn pull_updates_memory_after_fast_forward() {
     a.state().create_file(&p("note.md")).expect("create");
     a.state().write_file(&p("note.md"), "v1".into()).expect("w");
     a.commit("one", &author()).await.expect("c1");
-    a.push("origin").await.expect("push");
+    a.push().await.expect("push");
 
     let parent = tempfile::tempdir().expect("parent");
     let b_dir = parent.path().join("b");
@@ -393,10 +393,10 @@ async fn pull_updates_memory_after_fast_forward() {
 
     a.state().write_file(&p("note.md"), "v2".into()).expect("w");
     a.commit("two", &author()).await.expect("c2");
-    let pushed = a.push("origin").await.expect("push2");
+    let pushed = a.push().await.expect("push2");
     assert_eq!(pushed.commits_pushed, 1);
 
-    let report = b.pull("origin").await.expect("pull");
+    let report = b.pull().await.expect("pull");
     assert!(report.updated && report.conflicts.is_empty());
     assert_eq!(report.commits_pulled, 1);
     assert_eq!(b.state().read_file(&p("note.md")).as_deref(), Some("v2"));
