@@ -648,8 +648,33 @@ working tree **on disk** and never sees the store — that is why the project la
 | `checkout_parallel(commit, dest)` | Exports the commit's tree into `dest` without touching the main repository's HEAD, index or working tree and without creating a worktree. `dest` must be missing or empty (`ALREADY_EXISTS`). The exported folder has no `.git`. |
 | `restore(commit)` | See below. |
 | `clone_repo(url, dest, auth)` | Clones and ensures the exclude rule. Works without an open project. |
-| `push(remote, auth)` | Pushes the current branch. Reports `PushReport { updated, commits_pushed }` (commits ahead of the remote-tracking ref). Server-side rejections are detected and returned as `GIT` errors. |
-| `pull(remote, auth)` | See below. |
+| `remote_config()` | Lists remotes with sanitized display URLs and reports explicit/effective MosaicPlus defaults. |
+| `add_remote(name, url)` / `set_remote_url(name, url)` | Validates and changes repository-local remote configuration. Embedded credentials are rejected. |
+| `remove_remote(name)` / `set_default_remote(name)` | Removes a remote and clears a matching default, or selects an existing remote as the MosaicPlus default. |
+| `push(auth)` | Resolves the effective remote in the backend and pushes the current branch. Reports `PushReport { updated, commits_pushed }`. |
+| `pull(auth)` | Resolves the effective transport remote in the backend. See below. |
+
+**Repository remotes and default resolution**
+
+Remote definitions remain in the repository's `.git/config`. The explicit MosaicPlus default is stored at
+`mosaicplus.defaultRemote` in the local config level only; global Git config is never changed. Resolution uses a
+valid explicit value first, falls back to `origin` only when no explicit value exists, and reports an error for a
+dangling explicit value. With neither an explicit value nor `origin`, synchronization is blocked. Removing the
+selected remote clears the explicit key, allowing the `origin` fallback if present.
+
+Changing the MosaicPlus default does not edit `branch.<name>.remote` or `branch.<name>.merge`. Push sends the current
+branch to the same branch name on the selected remote. Pull uses the selected remote for transport, but integrates
+the current branch's configured `branch.<name>.merge` target when present; `branch.<name>.remote` does not override
+the selected transport. If no merge target is configured, the current local branch name is the deterministic target.
+The fetched ref is stored under `refs/remotes/<selected-remote>/<merge-target>`. Git status continues to derive its
+upstream independently from branch tracking configuration.
+
+Remote URLs returned to the frontend are sanitized: user-info, sensitive query values, and fragments are not
+exposed, and a flag indicates that a URL was sanitized. Existing repository configuration is not rewritten merely
+by reading settings. New URLs containing passwords in scheme user-info, sensitive query parameters, or non-empty
+fragments are rejected. Username-only SSH URLs (including `ssh://git@host/path`) and SCP-style SSH URLs remain
+supported, with their usernames redacted for display. Transport errors use generic remote-specific messages so
+libgit2 cannot echo an unsanitized URL.
 
 **`restore(commit)`**
 
@@ -663,15 +688,17 @@ working tree **on disk** and never sees the store — that is why the project la
 
 To recover from a restore: `git checkout refs/mosaic/pre-restore/<ts> -- .` (or inspect the snapshot).
 
-**`pull(remote, auth)`**
+**`pull(auth)`**
 
 1. Refuses with a `GIT` error if the working tree has any change (`status().total() > 0`).
-2. Fetches `+refs/heads/<branch>:refs/remotes/<remote>/<branch>`. A remote without that branch → "not updated".
-3. Up to date → `updated: false`. Fast-forward (and unborn local branch) → moves the branch and checks out.
-4. Diverged → merge. **If the merge has conflicts it is aborted**: the repository is returned to a clean state
+2. Resolves the MosaicPlus default remote for transport. The merge target is `branch.<current>.merge` when set;
+  otherwise the current branch name is used. A configured `branch.<current>.remote` does not change the transport.
+3. Fetches `+refs/heads/<merge-target>:refs/remotes/<selected-remote>/<merge-target>`. A remote without that branch → "not updated".
+4. Up to date → `updated: false`. Fast-forward (and unborn local branch) → moves the branch and checks out.
+5. Diverged → merge. **If the merge has conflicts it is aborted**: the repository is returned to a clean state
    (no merge-in-progress, working tree reset to HEAD) and the conflicting paths are returned in
    `PullReport.conflicts`. Otherwise a merge commit is created (`Merge branch '<b>' of <remote>`).
-5. The project layer then reconciles memory with the new disk state and merges any in-memory conflicts into the
+6. The project layer then reconciles memory with the new disk state and merges any in-memory conflicts into the
    report.
 
 #### Authentication
@@ -812,8 +839,9 @@ An open project. `Project::open(root, git, config)`:
 | `log`, `diff`, `file_history`, `file_at`, `blame` | Git read operations (blocking work off the async runtime) |
 | `checkout_parallel(commit)` | Flushes, exports into the sibling folder `"<project name> (version <short id>)"` and returns its path; an existing folder is returned as is. The folder is never inside the project, so the watcher and scans never see it. |
 | `restore(commit)` | Flushes, runs git restore, re-syncs memory (`invalidate_disk_stamps` + `reconcile`, which emits per-file `external_change` events), refreshes status |
-| `push(remote)` | Pushes, schedules a status refresh |
-| `pull(remote)` | Flushes, pulls; if updated re-syncs memory; merges in-memory conflicts into `PullReport.conflicts` |
+| `remote_config`, `add_remote`, `set_remote_url`, `remove_remote`, `set_default_remote` | Repository remote settings, delegated through `GitBackend` |
+| `push()` | Backend resolves the default, pushes, schedules a status refresh |
+| `pull()` | Flushes, backend resolves the default and pulls; if updated re-syncs memory; merges in-memory conflicts into `PullReport.conflicts` |
 | `export(options, format)` | Runs the export from memory |
 
 #### Background tasks
@@ -936,8 +964,13 @@ without a project), `project_recent_*` and `git_clone` fails with `NO_PROJECT_OP
 | `git_checkout_parallel` | `commit` | `string` | Absolute path of the exported sibling folder. |
 | `git_restore` | `commit` | `void` | Safety snapshot first; HEAD does not move. |
 | `git_clone` | `url`, `dest` | `void` | No open project needed. |
-| `git_push` | `remote` | `PushReport` | |
-| `git_pull` | `remote` | `PullReport` | `conflicts` non-empty ⇒ the merge was aborted. |
+| `git_remote_config` | — | `GitRemoteConfig` | Sanitized URLs; explicit and effective default state. |
+| `git_remote_add` | `name`, `url` | `void` | Validates name, Git-compatible URL, and credential boundary. |
+| `git_remote_set_url` | `name`, `url` | `void` | Updates an existing remote URL. |
+| `git_remote_remove` | `name` | `void` | Removes the remote and clears a matching explicit default. |
+| `git_remote_set_default` | `name` | `void` | Persists `mosaicplus.defaultRemote` in local `.git/config`. |
+| `git_push` | — | `PushReport` | Uses the backend-resolved MosaicPlus default remote. |
+| `git_pull` | — | `PullReport` | Uses the default transport plus the branch merge target; `conflicts` non-empty ⇒ merge aborted. |
 
 ### 6.5 Export
 
@@ -1316,8 +1349,10 @@ stop(); // remove listeners
 ## 14. Limitations and known gaps
 
 * **Remote Git credentials:** `ipc::new_app_state` builds `Git2Backend::new()` without a provider (no
-  keychain). Push/pull/clone work for local/file remotes and for whatever the system's default credentials
-  allow; HTTPS tokens and SSH keys need a `CredentialsProvider` ([§12](#12-extending-the-backend)).
+  keychain). Push/pull/clone use `GitAuth::None` and whatever default credentials libgit2/system Git can use;
+  HTTPS tokens and SSH keys are not configurable in MosaicPlus. Do not embed credentials in new remote URLs.
+  Existing remote display URLs are sanitized before IPC serialization; credential helpers or an OS-backed secure
+  store require a separate implementation ([§12](#12-extending-the-backend)).
 * **Renaming a piece** does not rewrite canvases that reference it; the frontend must save the canvas with the new
   path (saving rejects dangling pieces, so stale keys must be replaced).
 * **Canvas diff** ignores size, collapsed state and viewport.

@@ -11,8 +11,8 @@ use mosaicplus_lib::modules::export::{
     EdgeResolution, EdgeResolutionStatus, ExportReport, ExportWarning, ReadingOrderReport,
 };
 use mosaicplus_lib::modules::git::{
-    Author, BlameLine, CommitId, CommitInfo, DiffResult, FileDiff, GitStatus, PullReport,
-    PushReport,
+    Author, BlameLine, CommitId, CommitInfo, DiffResult, FileDiff, GitRemote, GitRemoteConfig,
+    GitStatus, PullReport, PushReport,
 };
 use mosaicplus_lib::modules::paths::{EntryKind, ProjectPath};
 use mosaicplus_lib::modules::persist::PersistErrorKind;
@@ -167,6 +167,23 @@ fn git_shapes() {
     assert_shape("Author", &author());
     assert_shape("CommitInfo", &commit());
     assert_shape("GitStatus", &GitStatus::default());
+    assert_shape(
+        "GitRemote",
+        &GitRemote {
+            name: "origin".into(),
+            url: "https://example.com/repo".into(),
+            contains_credentials: false,
+        },
+    );
+    assert_shape(
+        "GitRemoteConfig",
+        &GitRemoteConfig {
+            remotes: vec![],
+            explicit_default: None,
+            effective_default: Some("origin".into()),
+            default_is_valid: true,
+        },
+    );
     assert_shape(
         "PushReport",
         &PushReport {

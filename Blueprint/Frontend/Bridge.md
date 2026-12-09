@@ -35,6 +35,50 @@ const status = await backend.git.status();
 The namespaces are `backend.project`, `backend.files`, `backend.canvas`, `backend.git` and `backend.export`; the same
 objects are exported individually as `projectApi`, `fileApi`, `canvasApi`, `gitApi` and `exportApi`.
 
+### Git remotes and synchronization
+
+`gitApi.remoteConfig()` returns the repository's configured remotes and the backend-resolved MosaicPlus default:
+
+```ts
+interface GitRemote {
+  name: string;
+  url: string;                  // sanitized for display
+  contains_credentials: boolean; // true when user info or secret data was removed
+}
+
+interface GitRemoteConfig {
+  remotes: GitRemote[];
+  explicit_default: string | null;
+  effective_default: string | null;
+  default_is_valid: boolean;
+}
+```
+
+The bridge exposes `gitApi.addRemote(name, url)`, `setRemoteUrl(name, url)`, `removeRemote(name)` and
+`setDefaultRemote(name)`. These mutate only the active repository's local Git configuration. Remote definitions are
+managed by Git; the explicit MosaicPlus default is stored under `mosaicplus.defaultRemote` in that repository's
+`.git/config`, never in browser storage or the user's global Git config. Removing the selected remote clears that
+entry; `origin` then becomes the effective default if it remains configured.
+
+The backend is authoritative for synchronization. `gitApi.push()` and `gitApi.pull()` take no remote argument and
+resolve the effective default at operation time: a valid explicit `mosaicplus.defaultRemote`, otherwise the legacy
+`origin` fallback when no explicit value exists. A missing remote blocks synchronization. A dangling explicit value
+is an error and does not fall back to `origin`.
+
+Push sends the current local branch to the same branch name on the selected remote and does not rewrite branch
+tracking. Pull fetches from the selected transport remote, but chooses the branch to integrate from the current
+branch's `branch.<name>.merge` configuration when present. The configured `branch.<name>.remote` does not override the
+selected transport. If no merge reference is set, the current local branch name is the deterministic target. The
+fetched ref is stored as `refs/remotes/<selected-remote>/<merge-target>`; pull fast-forwards or merges that ref while
+leaving branch tracking configuration untouched. Git status continues to report its configured upstream separately.
+
+The current IPC path uses `GitAuth::None` and does not provide a credential settings UI or secure credential store.
+New URLs with passwords in scheme user-info, credential query parameters, or non-empty fragments are rejected.
+Username-only SSH URLs such as `ssh://git@host/org/repo` and SCP-style URLs such as `git@host:org/repo` remain
+supported; usernames are redacted before URLs reach the frontend. Existing remotes are not modified when the Settings
+page opens, and secret query/fragment data is also redacted. The application does not store tokens, passwords, or
+private-key contents in UI preferences.
+
 ### Canvases, including the project root
 
 Every folder can have a canvas, and so can the **project root**, whose folder name is the empty string:
@@ -128,7 +172,7 @@ try {
 - Project-relative paths are strings validated by the backend. `""` means the project root wherever a *folder* is
   expected (`files.list`, every `canvas.*` call, an export folder) and is invalid elsewhere.
 - `git_clone`, `git_push` and `git_pull` currently use `GitAuth::None` in the Rust IPC implementation; the bridge
-  does not expose credentials the commands do not accept.
+  does not expose credentials. Push and pull resolve the repository's MosaicPlus default remote in the backend.
 - Event payloads use the serialized `DomainEvent` discriminator (`type`) and the channel names from `ipc/events.rs`.
 - `modified_ms` is a Unix timestamp in milliseconds. Git commit timestamps are Unix seconds.
 - To add or change a command: edit `commands.ts` and `types.ts`, then the Rust side; `contract.rs` checks command
