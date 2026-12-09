@@ -9,8 +9,13 @@ function errorMessage(error: unknown): string {
 }
 
 function hasEmbeddedCredentials(url: string): boolean {
-  const authority = url.match(/^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i)?.[1];
-  if (authority?.includes("@")) return true;
+  const parsed = url.match(/^([a-z][a-z0-9+.-]*):\/\/([^/?#]*)/i);
+  const authority = parsed?.[2];
+  if (authority?.includes("@")) {
+    const userInfo = authority.slice(0, authority.lastIndexOf("@"));
+    const isUsernameOnlySsh = parsed?.[1].toLowerCase().startsWith("ssh") && !userInfo.includes(":");
+    if (!isUsernameOnlySsh) return true;
+  }
   if (/#.+/.test(url)) return true;
   const query = url.split("?")[1]?.split("#")[0] ?? "";
   return query.split("&").some((part) => /(?:^|[_-])(token|password|passwd|secret|credential|auth)(?:[_-]|$)/i.test(part.split("=")[0]));

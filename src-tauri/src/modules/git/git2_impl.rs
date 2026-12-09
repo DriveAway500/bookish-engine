@@ -266,7 +266,7 @@ fn has_sensitive_remote_query(url: &str) -> bool {
 }
 
 fn reject_embedded_credentials(url: &str, op: &'static str) -> MosaicResult<()> {
-    let has_user_info = url
+    let has_embedded_credentials = url
         .find("://")
         .and_then(|scheme_end| {
             let start = scheme_end + 3;
@@ -274,13 +274,18 @@ fn reject_embedded_credentials(url: &str, op: &'static str) -> MosaicResult<()> 
                 .find(['/', '?', '#'])
                 .map(|offset| start + offset)
                 .unwrap_or(url.len());
-            Some(url[start..end].contains('@'))
+            let authority = &url[start..end];
+            authority.rfind('@').map(|at| {
+                let scheme = url[..scheme_end].to_ascii_lowercase();
+                let user_info = &authority[..at];
+                !scheme.starts_with("ssh") || user_info.contains(':')
+            })
         })
         .unwrap_or(false);
     let has_fragment = url
         .split_once('#')
         .is_some_and(|(_, fragment)| !fragment.is_empty());
-    if has_user_info || has_sensitive_remote_query(url) || has_fragment {
+    if has_embedded_credentials || has_sensitive_remote_query(url) || has_fragment {
         return Err(MosaicError::git(
             op,
             "remote URLs must not contain embedded credentials; configure Git authentication separately",
@@ -1378,6 +1383,17 @@ mod tests {
         assert_eq!(config.explicit_default.as_deref(), Some("backup"));
         assert_eq!(config.effective_default.as_deref(), Some("backup"));
 
+        let reopened = Git2Backend::new();
+        reopened.open_or_init(dir.path()).expect("reopen");
+        assert_eq!(
+            reopened
+                .remote_config()
+                .expect("persisted")
+                .explicit_default
+                .as_deref(),
+            Some("backup")
+        );
+
         let local = Repository::open(dir.path())
             .expect("repo")
             .config()
@@ -1395,6 +1411,19 @@ mod tests {
         assert!(git
             .add_remote("credentials", "https://user:secret@example.com/repo")
             .is_err());
+        assert!(git
+            .add_remote("ssh", "ssh://git@example.com/org/repo")
+            .is_ok());
+        let ssh_remote = git
+            .remote_config()
+            .expect("ssh config")
+            .remotes
+            .into_iter()
+            .find(|remote| remote.name == "ssh")
+            .expect("ssh remote");
+        assert_eq!(ssh_remote.url, "ssh://example.com/org/repo");
+        assert!(ssh_remote.contains_credentials);
+        git.remove_remote("ssh").expect("remove ssh test remote");
 
         git.remove_remote("backup")
             .expect("remove selected default");
@@ -1406,7 +1435,18 @@ mod tests {
             Some("origin")
         );
         assert!(git.remove_remote("missing").is_err());
+        git.add_remote("upstream", &second_url)
+            .expect("add upstream");
+        git.set_default_remote("upstream").expect("select upstream");
         git.remove_remote("origin").expect("remove origin");
+        assert_eq!(
+            git.remote_config()
+                .expect("preserved default")
+                .effective_default
+                .as_deref(),
+            Some("upstream")
+        );
+        git.remove_remote("upstream").expect("remove upstream");
         assert_eq!(
             git.remote_config().expect("no remote").effective_default,
             None
@@ -1520,6 +1560,21 @@ mod tests {
                 .expect("unchanged tracking"),
             "origin"
         );
+    }
+
+    #[test]
+    fn pull_rejects_an_unusable_configured_merge_target() {
+        let (_remote, dir, git, _) = remote_with_clone();
+        put(dir.path(), "note.md", "base");
+        git.commit("base", &author()).expect("commit");
+        Repository::open(dir.path())
+            .expect("repo")
+            .config()
+            .expect("config")
+            .set_str("branch.main.merge", "refs/tags/not-a-branch")
+            .expect("invalid merge target");
+        let error = git.pull(GitAuth::None).expect_err("pull rejects target");
+        assert!(error.to_string().contains("not a usable refs/heads target"));
     }
 
     #[test]
