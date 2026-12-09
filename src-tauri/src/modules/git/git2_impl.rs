@@ -42,7 +42,10 @@ fn remote_err(op: &'static str, remote: &str, e: git2::Error) -> MosaicError {
             remote: remote.to_string(),
         }
     } else {
-        MosaicError::git(op, e.message())
+        MosaicError::git(
+            op,
+            format!("remote '{remote}' operation failed; verify its URL, network connectivity, and Git configuration"),
+        )
     }
 }
 
@@ -240,8 +243,29 @@ fn sanitize_remote_query(query: &str, was_sanitized: &mut bool) -> String {
     format!("{path}?{}", sanitized.join("&"))
 }
 
+fn has_sensitive_remote_query(url: &str) -> bool {
+    let query = url.split_once('?').map(|(_, query)| query).unwrap_or("");
+    query
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .split('&')
+        .any(|pair| {
+            let key = pair.split('=').next().unwrap_or("").to_ascii_lowercase();
+            [
+                "token",
+                "password",
+                "passwd",
+                "secret",
+                "credential",
+                "auth",
+            ]
+            .iter()
+            .any(|sensitive| key.contains(sensitive))
+        })
+}
+
 fn reject_embedded_credentials(url: &str, op: &'static str) -> MosaicResult<()> {
-    let sanitized = sanitize_remote_url(url);
     let has_user_info = url
         .find("://")
         .and_then(|scheme_end| {
@@ -253,7 +277,10 @@ fn reject_embedded_credentials(url: &str, op: &'static str) -> MosaicResult<()> 
             Some(url[start..end].contains('@'))
         })
         .unwrap_or(false);
-    if has_user_info || sanitized.1 && url.contains('?') {
+    let has_fragment = url
+        .split_once('#')
+        .is_some_and(|(_, fragment)| !fragment.is_empty());
+    if has_user_info || has_sensitive_remote_query(url) || has_fragment {
         return Err(MosaicError::git(
             op,
             "remote URLs must not contain embedded credentials; configure Git authentication separately",
@@ -311,9 +338,12 @@ fn validated_remote_url(url: &str, op: &'static str) -> MosaicResult<()> {
         return Err(MosaicError::git(op, "remote URL cannot be empty"));
     }
     reject_embedded_credentials(url, op)?;
-    git2::Remote::create_detached(url)
-        .map(|_| ())
-        .map_err(|error| MosaicError::git(op, format!("invalid remote URL: {}", error.message())))
+    git2::Remote::create_detached(url).map(|_| ()).map_err(|_| {
+        MosaicError::git(
+            op,
+            "invalid remote URL; use HTTPS, SSH/SCP-style, or a local repository path",
+        )
+    })
 }
 
 fn pull_merge_branch(repo: &Repository, branch: &str) -> MosaicResult<String> {
