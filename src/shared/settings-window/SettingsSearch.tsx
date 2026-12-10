@@ -18,7 +18,7 @@ export function SettingsSearch({
   const searching = query.trim().length > 0;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className={`flex min-h-0 flex-col ${searching ? "flex-1" : "shrink-0"}`}>
       <div className="relative px-3 pb-3 pt-3">
         <Search size={14} className="pointer-events-none absolute left-5 top-[22px] text-faint" />
         <input
