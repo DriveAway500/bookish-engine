@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { FormEvent } from "react";
 import { Check, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { gitApi } from "@/backend";
 import type { GitRemoteConfig } from "@/backend/types";
@@ -42,6 +43,7 @@ export function GitSettingsPage() {
     setError(null);
     try {
       const config = await gitApi.remoteConfig();
+      // Ignore stale responses after a project switch or a newer refresh request.
       if (request === requestId.current && useProjectStore.getState().info?.path === path) {
         setRemoteConfig(config);
       }
@@ -73,6 +75,7 @@ export function GitSettingsPage() {
 
   const mutate = async (operation: () => Promise<void>) => {
     if (!projectPath || mutationLock.current) return;
+    // Serialize remote mutations to avoid overlapping Git configuration writes.
     mutationLock.current = true;
     setBusy(true);
     setError(null);
@@ -87,7 +90,7 @@ export function GitSettingsPage() {
     }
   };
 
-  const addRemote = async (event: React.FormEvent<HTMLFormElement>) => {
+  const addRemote = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!name.trim() || !url.trim()) {
       setError("Enter both a remote name and URL.");

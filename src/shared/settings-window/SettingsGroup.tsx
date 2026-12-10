@@ -16,8 +16,9 @@ export function SettingsGroup({
   onReset: (id: string) => void;
   highlightedId: string | null;
 }) {
+  // Rows already provide vertical padding; keep the gap between groups compact.
   return (
-    <section className="mb-7" aria-label={title}>
+    <section className="mb-4" aria-label={title}>
       <h2 className="mb-1 border-b border-border pb-2 text-[10.5px] font-semibold uppercase tracking-[0.11em] text-muted">{title}</h2>
       <div>
         {settings.map((setting) => (

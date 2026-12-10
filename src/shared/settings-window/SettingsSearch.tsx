@@ -26,7 +26,7 @@ export function SettingsSearch({
           type="search"
           role="searchbox"
           aria-label="Search all settings"
-          aria-controls="settings-search-results"
+          aria-controls={searching ? "settings-search-results" : undefined}
           placeholder="Search settings"
           value={query}
           onChange={(event) => onQueryChange(event.currentTarget.value)}

@@ -27,7 +27,7 @@ export function SettingsPage({
 
   return (
     <main className="scroll-y min-w-0 flex-1 px-7 py-6 max-[560px]:px-4 max-[560px]:py-4" aria-label={`${page.title} settings`}>
-      <header className="mb-7 flex items-start justify-between gap-4">
+      <header className="mb-5 flex items-start justify-between gap-4">
         <div className="min-w-0">
           <h1 className="font-serif text-[23px] font-medium leading-tight text-fg">{page.title}</h1>
           <p className="mt-1 text-xs text-muted">Configure {page.title.toLocaleLowerCase()} preferences in MosaicPlus.</p>

@@ -6,6 +6,7 @@ import {
   CUSTOM_SETTINGS_PAGES,
   searchSettingsAndPages,
   settingsPageId,
+  settingsNavDomId,
   type SettingsSearchResult,
 } from "@/settings/registry";
 import { useSettings } from "@/settings/useSettings";
@@ -29,6 +30,7 @@ export function SettingsWindow({ open, onOpenChange }: { open: boolean; onOpenCh
 
   useEffect(() => {
     if (!highlightedId || !open) return;
+    // The target row belongs to the newly selected page, so wait for that page to render.
     const frame = window.requestAnimationFrame(() => {
       const row = document.getElementById(`setting-${highlightedId}`);
       row?.scrollIntoView({ behavior: "smooth", block: "center" });
@@ -45,6 +47,10 @@ export function SettingsWindow({ open, onOpenChange }: { open: boolean; onOpenCh
     if (result.kind === "page") {
       setActivePageId(result.page.id);
       setQuery("");
+      // The result button is unmounted when search closes; focus the selected navigation item.
+      window.requestAnimationFrame(() => {
+        document.getElementById(settingsNavDomId(result.page.id))?.focus();
+      });
       return;
     }
     const setting = result.setting;
@@ -58,7 +64,7 @@ export function SettingsWindow({ open, onOpenChange }: { open: boolean; onOpenCh
       event.preventDefault();
       setQuery("");
       window.requestAnimationFrame(() => {
-        document.getElementById(`settings-nav-${activePageId.replace(/[^a-zA-Z0-9_-]/g, "-")}`)?.focus();
+        document.getElementById(settingsNavDomId(activePageId))?.focus();
       });
     }
   };

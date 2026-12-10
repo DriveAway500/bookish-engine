@@ -1,4 +1,4 @@
-import type { ComponentType, ReactNode } from "react";
+import type { ComponentType, KeyboardEvent, ReactNode } from "react";
 import type { SettingDefinition, SettingType, SettingValue } from "@/settings/registry";
 
 export interface SettingControlProps {
@@ -44,6 +44,7 @@ function SliderControl({ setting, value, onChange, labelId }: SettingControlProp
   const min = setting.min ?? 0;
   const max = setting.max ?? 100;
   const numericValue = typeof value === "number" ? value : Number(value ?? min);
+  const displayValue = Number.isFinite(numericValue) ? numericValue : min;
   return (
     <div className="flex w-44 items-center gap-3 max-[560px]:w-full">
       <input
@@ -52,11 +53,11 @@ function SliderControl({ setting, value, onChange, labelId }: SettingControlProp
         min={min}
         max={max}
         step={setting.step ?? 1}
-        value={Number.isFinite(numericValue) ? numericValue : min}
+        value={displayValue}
         onChange={(event) => onChange(Number(event.currentTarget.value))}
         className="h-1.5 min-w-0 flex-1 cursor-pointer accent-accent"
       />
-      <span className="w-9 text-right text-xs tabular-nums text-muted">{numericValue}</span>
+      <span className="w-9 text-right text-xs tabular-nums text-muted">{displayValue}</span>
     </div>
   );
 }
@@ -80,9 +81,36 @@ function SelectControl({ setting, value, onChange, labelId }: SettingControlProp
 }
 
 function SegmentedControl({ setting, value, onChange, labelId }: SettingControlProps) {
+  const options = setting.options ?? [];
+  const selectedIndex = options.findIndex((option) => option.value === value);
+  // Keep one radio tabbable even if a persisted value no longer matches an option.
+  const activeIndex = selectedIndex >= 0 ? selectedIndex : 0;
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null;
+
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+      nextIndex = (index + 1) % options.length;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+      nextIndex = (index - 1 + options.length) % options.length;
+    } else if (event.key === "Home") {
+      nextIndex = 0;
+    } else if (event.key === "End") {
+      nextIndex = options.length - 1;
+    }
+
+    if (nextIndex !== null && options.length > 0) {
+      event.preventDefault();
+      onChange(options[nextIndex].value);
+      event.currentTarget.parentElement
+        ?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[nextIndex]
+        ?.focus();
+    }
+  };
+
   return (
     <div role="radiogroup" aria-labelledby={labelId} className="inline-flex rounded-input border border-border bg-field p-0.5">
-      {(setting.options ?? []).map((option) => {
+      {options.map((option, index) => {
         const selected = option.value === value;
         return (
           <button
@@ -90,6 +118,8 @@ function SegmentedControl({ setting, value, onChange, labelId }: SettingControlP
             type="button"
             role="radio"
             aria-checked={selected}
+            tabIndex={index === activeIndex ? 0 : -1}
+            onKeyDown={(event) => handleKeyDown(event, index)}
             onClick={() => onChange(option.value)}
             className={`rounded-[3px] px-2.5 py-1 text-[11px] transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent ${selected ? "bg-card text-fg shadow-sm" : "text-muted hover:text-fg"}`}
           >
