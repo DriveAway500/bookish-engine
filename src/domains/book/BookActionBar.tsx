@@ -17,7 +17,6 @@ export function BookActionBar({
   const empty = useBookStore((s) => s.readingOrder.length === 0 || s.orderLoading);
   return (
     <div className="flex h-12 shrink-0 items-center justify-between border-b border-border bg-bg px-5">
-      <h2 className="text-[13px] font-semibold">Book</h2>
       <div className="flex items-center gap-2">
         <Menu>
           <MenuTrigger asChild>

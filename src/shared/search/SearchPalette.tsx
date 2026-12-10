@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, GitCommit, Search, Settings as SettingsIcon, Moon } from "lucide-react";
 import { useProjectStore, useUiConfigStore, useVersionsStore } from "@/state";
 import { useFileOps, useOpenFile } from "@/hooks";
-import { Kbd } from "@/shared/ui/misc";
 import { basename, dirname, isHidden, isMarkdown } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 
@@ -51,9 +50,9 @@ export function SearchPalette({ onOpenSettings }: { onOpenSettings: () => void }
   const choose = (h: Hit | undefined) => { if (!h) return; h.run(); setQ(""); input.current?.blur(); };
 
   return (
-    <div className="relative flex-1">
-      <div className="flex h-8 items-center gap-2 rounded-card bg-field px-3 text-muted focus-within:outline focus-within:outline-1 focus-within:outline-accent">
-        <Search size={14} />
+    <div className="relative w-full">
+      <div className="flex h-6 items-center gap-1.5 rounded-card bg-field px-2 text-muted focus-within:outline focus-within:outline-1 focus-within:outline-accent">
+        <Search size={13} className="shrink-0" />
         <input
           ref={input}
           value={q}
@@ -68,12 +67,11 @@ export function SearchPalette({ onOpenSettings }: { onOpenSettings: () => void }
           }}
           placeholder="Search files, commits, settings..."
           aria-label="Search"
-          className="min-w-0 flex-1 bg-transparent text-[13px] text-fg outline-none placeholder:text-muted"
+          className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-muted"
         />
-        <Kbd>⌘ K</Kbd>
       </div>
       {focused && q.trim() && (
-        <ul className="absolute left-0 right-0 top-10 z-40 max-h-[340px] animate-pop overflow-auto rounded-card border border-border bg-card p-1 shadow-[0_8px_24px_rgba(30,40,30,.14)]">
+        <ul className="absolute left-0 right-0 top-7 z-40 max-h-[340px] animate-pop overflow-auto rounded-card border border-border bg-card p-1 shadow-[0_8px_24px_rgba(30,40,30,.14)]">
           {hits.map((h, i) => (
             <li key={h.key}>
               <button
