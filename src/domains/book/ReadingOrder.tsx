@@ -48,6 +48,7 @@ function warningLabel(warning: ExportWarning): string {
 }
 
 function ImageRow({ path, index }: { path: string; index: number }) {
+  const unversioned = useUnversioned().has(path);
   const section = dirname(path).split("/").pop()?.replace(/-/g, " ") || "project";
   return (
     <li>
@@ -55,7 +56,7 @@ function ImageRow({ path, index }: { path: string; index: number }) {
         <ImageIcon size={13} className="mt-1 shrink-0 text-faint" />
         <span className="mt-0.5 w-5 shrink-0 font-mono text-[10px] text-faint">{String(index + 1).padStart(2, "0")}</span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-semibold">{basename(path)}</span>
+          <span className="flex items-center gap-1.5 text-[13px] font-semibold"><span className="truncate">{basename(path)}</span>{unversioned && <StatusDot tone="amber" title="Changes not yet in a version" />}</span>
           <span className="block truncate text-[10.5px] text-muted">{section} · image</span>
         </span>
       </div>
