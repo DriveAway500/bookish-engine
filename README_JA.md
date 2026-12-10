@@ -5,7 +5,9 @@
 > [!WARNING]
 > **MosaicPlus は開発中で、現在も不安定です。** 本番環境での使用には適しておらず、データの損失や互換性のないプロジェクト変更が発生する可能性があります。テストプロジェクトとバックアップを用いてのみ使用してください。
 
-![MosaicPlus Structure domain](Blueprint/assets/structure_tab.png)
+| MosaicPlus Structure | MosaicPlus Preview |
+| --- | --- |
+| ![MosaicPlus Structure domain](Blueprint/assets/structure_tab.png) | ![MosaicPlus Preview](Blueprint/assets/preview_tab.png) |
 
 MosaicPlus は、書籍やその他の長文ドキュメントを執筆、整理、組み立てるためのオフラインファーストなデスクトップアプリケーションです。
 

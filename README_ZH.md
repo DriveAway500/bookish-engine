@@ -5,7 +5,9 @@
 > [!WARNING]
 > **MosaicPlus 正处于高强度开发中，目前不稳定。** 它尚未准备好用于生产环境，可能发生数据丢失或项目格式不兼容。请仅用于测试项目，并保留数据备份。
 
-![MosaicPlus 结构域](Blueprint/assets/structure_tab.png)
+| MosaicPlus 结构界面 | MosaicPlus 预览界面 |
+| --- | --- |
+| ![MosaicPlus 结构域](Blueprint/assets/structure_tab.png) | ![MosaicPlus 预览界面](Blueprint/assets/preview_tab.png) |
 
 MosaicPlus 是一款离线优先的桌面应用，用于撰写、整理和组装书籍及其他长篇文档。
 

@@ -5,7 +5,9 @@
 > [!WARNING]
 > **MosaicPlus is under heavy development and is currently unstable.** It is not ready for production use, and data loss or incompatible project changes may occur. Use it only with test projects and backed-up copies of your work.
 
-![MosaicPlus Structure domain](Blueprint/assets/structure_tab.png)
+| MosaicPlus Structure | MosaicPlus Preview |
+| --- | --- |
+| ![MosaicPlus Structure domain](Blueprint/assets/structure_tab.png) | ![MosaicPlus Preview domain](Blueprint/assets/preview_tab.png) |
 
 MosaicPlus is an offline-first desktop application for writing, organizing, and assembling books and other long-form documents.
 
