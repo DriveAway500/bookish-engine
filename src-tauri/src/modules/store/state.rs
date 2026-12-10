@@ -566,7 +566,12 @@ impl ProjectState {
 
     /// Updates the "changes not yet versioned" counter; emits only on change.
     pub fn set_uncommitted(&self, count: usize) {
-        if self.uncommitted.swap(count, Ordering::SeqCst) != count {
+        self.set_uncommitted_status(count, false);
+    }
+
+    /// Updates the count and emits when either the count or the changed paths changed.
+    pub fn set_uncommitted_status(&self, count: usize, status_changed: bool) {
+        if self.uncommitted.swap(count, Ordering::SeqCst) != count || status_changed {
             self.emit(DomainEvent::UncommittedChanged { count });
         }
     }

@@ -801,6 +801,11 @@ fn retain_set_tree_uncommitted_and_listing() {
         f.events(),
         vec![DomainEvent::UncommittedChanged { count: 3 }]
     );
+    f.st.set_uncommitted_status(3, true);
+    assert_eq!(
+        f.events(),
+        vec![DomainEvent::UncommittedChanged { count: 3 }]
+    );
 }
 
 #[test]

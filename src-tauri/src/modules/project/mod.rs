@@ -269,8 +269,8 @@ impl Project {
             self.state.clone(),
         );
         blocking(move || {
-            let s = c.refresh(g.as_ref())?;
-            st.set_uncommitted(s.total());
+            let (s, changed) = c.refresh_with_change(g.as_ref())?;
+            st.set_uncommitted_status(s.total(), changed);
             Ok(s)
         })
         .await

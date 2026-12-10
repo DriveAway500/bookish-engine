@@ -714,13 +714,13 @@ fn docs(items: &[(&str, &str)]) -> Vec<(ProjectPath, String)> {
 }
 
 #[test]
-fn markdown_joins_with_separator_and_normalizes_line_endings() {
+fn markdown_joins_documents_and_normalizes_line_endings() {
     let out = md_render(
         &docs(&[("a.md", "# A\r\ntext\r\n"), ("b.md", "# B\n")]),
         false,
         false,
     );
-    assert_eq!(out, "# A\ntext\n\n---\n\n# B\n");
+    assert_eq!(out, "# A\ntext\n# B\n");
 }
 
 #[test]

@@ -135,8 +135,8 @@ async fn status_loop(
             _ = tokio::time::sleep(debounce) => {}
         }
         let (g, c) = (git.clone(), cache.clone());
-        match tokio::task::spawn_blocking(move || c.refresh(g.as_ref())).await {
-            Ok(Ok(s)) => state.set_uncommitted(s.total()),
+        match tokio::task::spawn_blocking(move || c.refresh_with_change(g.as_ref())).await {
+            Ok(Ok((s, changed))) => state.set_uncommitted_status(s.total(), changed),
             Ok(Err(e)) => tracing::warn!("git status failed: {e}"),
             Err(e) => tracing::warn!("git status task failed: {e}"),
         }
