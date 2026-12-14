@@ -34,10 +34,50 @@ const noPlugins: never[] = [];
  */
 const CHUNK_FROM_CHARS = 24_000;
 
-const Chunk = memo(function Chunk({ text, baseDir, skipFirstH1 }: { text: string; baseDir: string; skipFirstH1: boolean }) {
+type SourceNode = {
+  type: string;
+  tagName?: string;
+  children?: SourceNode[];
+  position?: { start?: { offset?: number } };
+  properties?: Record<string, unknown>;
+};
+
+function trackSource(segments: SourceSegment[], sourceStart: number) {
+  return () => (tree: SourceNode) => {
+    const visit = (node: SourceNode) => {
+      const offset = node.position?.start?.offset;
+      if (node.type === "element" && offset !== undefined) {
+        const absoluteOffset = sourceStart + offset;
+        let segment: SourceSegment | undefined;
+        for (const candidate of segments) {
+          if (candidate.start > absoluteOffset) break;
+          segment = candidate;
+        }
+        if (segment?.occurrence !== undefined) {
+          node.properties ??= {};
+          node.properties["data-book-occurrence"] = segment.occurrence;
+          if (segment.path !== undefined) node.properties["data-book-path"] = segment.path;
+        }
+      }
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+  };
+}
+
+const Chunk = memo(function Chunk({ text, baseDir, skipFirstH1, segments, sourceStart }: {
+  text: string;
+  baseDir: string;
+  skipFirstH1: boolean;
+  segments?: SourceSegment[];
+  sourceStart: number;
+}) {
+  const rehypePlugins = useMemo(() => segments?.some((segment) => segment.occurrence !== undefined)
+    ? [trackSource(segments, sourceStart)]
+    : [], [segments, sourceStart]);
   return (
     <BaseDirContext.Provider value={baseDir}>
-      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={skipFirstH1 ? skipPlugins : noPlugins} components={components}>
+      <ReactMarkdown remarkPlugins={remarkPlugins} rehypePlugins={[...(skipFirstH1 ? skipPlugins : noPlugins), ...rehypePlugins]} components={components}>
         {text}
       </ReactMarkdown>
     </BaseDirContext.Provider>
@@ -102,8 +142,8 @@ function MarkdownImpl({ source, skipFirstH1 = false, className, baseDir = "", se
   return (
     <div className={rootClass}>
       {chunks
-        ? chunks.slice(0, limit).map((c) => <Chunk key={c.key} text={c.text} baseDir={c.baseDir} skipFirstH1={false} />)
-        : <Chunk text={source} baseDir={segments?.[0]?.baseDir ?? baseDir} skipFirstH1={skipFirstH1} />}
+        ? chunks.slice(0, limit).map((c) => <Chunk key={c.key} text={c.text} baseDir={c.baseDir} skipFirstH1={false} segments={segments} sourceStart={c.sourceStart} />)
+        : <Chunk text={source} baseDir={segments?.[0]?.baseDir ?? baseDir} skipFirstH1={skipFirstH1} segments={segments} sourceStart={0} />}
     </div>
   );
 }

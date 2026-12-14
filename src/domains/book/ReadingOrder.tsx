@@ -5,7 +5,10 @@ import { StatusDot } from "@/shared/ui/misc";
 import { basename, dirname, isImage } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 
-export function ReadingOrder() {
+export function ReadingOrder({ selectedOccurrence, onSelectOccurrence }: {
+  selectedOccurrence: number | null;
+  onSelectOccurrence: (index: number) => void;
+}) {
   const order = useBookStore((s) => s.readingOrder);
   const loading = useBookStore((s) => s.orderLoading);
   const warnings = useBookStore((s) => s.orderWarnings);
@@ -21,7 +24,7 @@ export function ReadingOrder() {
             {warnings.map((warning, index) => <li key={`${warning.kind}-${index}`} className="text-[11px] text-muted">{warningLabel(warning)}</li>)}
           </ul>
         )}
-        <ul>{order.map((path, index) => <Row key={`${path}:${index}`} path={path} index={index} />)}</ul>
+        <ul>{order.map((path, index) => <Row key={`${path}:${index}`} path={path} index={index} selected={selectedOccurrence === index} onSelect={() => onSelectOccurrence(index)} />)}</ul>
         {order.length === 0 && <p className="px-3 py-6 text-center text-muted">{loading ? "Generating reading order…" : "No Markdown pieces in this graph."}</p>}
       </div>
       <div className="shrink-0 px-4 pb-4 pt-2 text-[11px] text-muted">
@@ -47,29 +50,29 @@ function warningLabel(warning: ExportWarning): string {
   }
 }
 
-function ImageRow({ path, index }: { path: string; index: number }) {
+function ImageRow({ path, index, selected, onSelect }: { path: string; index: number; selected: boolean; onSelect: () => void }) {
   const unversioned = useUnversioned().has(path);
   const section = dirname(path).split("/").pop()?.replace(/-/g, " ") || "project";
   return (
     <li>
-      <div className="flex items-start gap-2 rounded-card px-2 py-2">
+      <button type="button" onClick={onSelect} className={cn("flex w-full items-start gap-2 rounded-card px-2 py-2 text-left", selected ? "bg-soft" : "hover:bg-hover")}>
         <ImageIcon size={13} className="mt-1 shrink-0 text-faint" />
         <span className="mt-0.5 w-5 shrink-0 font-mono text-[10px] text-faint">{String(index + 1).padStart(2, "0")}</span>
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5 text-[13px] font-semibold"><span className="truncate">{basename(path)}</span>{unversioned && <StatusDot tone="amber" title="Changes not yet in a version" />}</span>
           <span className="block truncate text-[10.5px] text-muted">{section} · image</span>
         </span>
-      </div>
+      </button>
     </li>
   );
 }
 
-function Row({ path, index }: { path: string; index: number }) {
-  if (isImage(path)) return <ImageRow path={path} index={index} />;
-  return <DocRow path={path} index={index} />;
+function Row({ path, index, selected, onSelect }: { path: string; index: number; selected: boolean; onSelect: () => void }) {
+  if (isImage(path)) return <ImageRow path={path} index={index} selected={selected} onSelect={onSelect} />;
+  return <DocRow path={path} index={index} selected={selected} onSelect={onSelect} />;
 }
 
-function DocRow({ path, index }: { path: string; index: number }) {
+function DocRow({ path, index, selected, onSelect }: { path: string; index: number; selected: boolean; onSelect: () => void }) {
   const doc = useBookStore((s) => s.docs[path]);
   const active = useEditorStore((s) => s.tabs.find((t) => t.id === s.activeTabId)?.path === path);
   const unversioned = useUnversioned().has(path);
@@ -78,11 +81,11 @@ function DocRow({ path, index }: { path: string; index: number }) {
   return (
     <li>
       <div
-        onClick={() => void openFile(path)}
+        onClick={() => { onSelect(); void openFile(path); }}
         role="button"
-        className={cn("group relative flex cursor-pointer items-start gap-2 rounded-card px-2 py-2 transition-colors duration-150", active ? "bg-soft" : "hover:bg-hover")}
+        className={cn("group relative flex cursor-pointer items-start gap-2 rounded-card px-2 py-2 transition-colors duration-150", selected || active ? "bg-soft" : "hover:bg-hover")}
       >
-        {active && <span className="absolute inset-y-2 left-0 w-[3px] rounded-r bg-accent" />}
+        {(selected || active) && <span className="absolute inset-y-2 left-0 w-[3px] rounded-r bg-accent" />}
         <FileText size={13} className="mt-1 shrink-0 text-faint" />
         <span className="mt-0.5 w-5 shrink-0 font-mono text-[10px] text-faint">{String(index + 1).padStart(2, "0")}</span>
         <span className="min-w-0 flex-1">

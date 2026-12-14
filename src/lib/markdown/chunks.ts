@@ -3,9 +3,9 @@ import remarkParse from "remark-parse";
 import { unified } from "unified";
 
 /** Where each document of a combined source starts, and the folder its relative references resolve against. */
-export interface SourceSegment { start: number; baseDir: string }
+export interface SourceSegment { start: number; baseDir: string; path?: string; occurrence?: number }
 
-export interface Chunk { key: string; text: string; baseDir: string }
+export interface Chunk { key: string; text: string; baseDir: string; sourceStart: number }
 
 /** A top-level block of the Markdown AST. `def` = link reference definition (renders nothing). */
 export interface Block { start: number; end: number; def: boolean }
@@ -79,7 +79,7 @@ export function groupBlocks(source: string, blocks: Block[], segments?: SourceSe
     const h = fnv(text);
     const n = (seen.get(h) ?? 0) + 1;
     seen.set(h, n);
-    chunks.push({ key: `${h.toString(36)}:${n}`, text, baseDir: dir });
+    chunks.push({ key: `${h.toString(36)}:${n}`, text, baseDir: dir, sourceStart: from });
     from = -1;
   };
 
