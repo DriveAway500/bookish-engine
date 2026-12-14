@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { ChevronDown, ChevronRight, ExternalLink, FileText, FileUp, Folder, FolderOpen, Image as ImageIcon, LayoutGrid, MoreHorizontal, Plus } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight, ExternalLink, FileText, FileUp, Folder, FolderOpen, Image as ImageIcon, LayoutGrid, Plus } from "lucide-react";
 import type { DragEvent, KeyboardEvent } from "react";
 import { useEditorStore, useProjectStore, useStructureStore, type DirEntryDto } from "@/state";
 import { useFileOps, useImport, useOpenFile, useSelectFolder, useUnversioned } from "@/hooks";
@@ -14,8 +14,10 @@ import { canDropPathInto, useTreeDropHover } from "./treeDrop";
 
 interface Node { name: string; path: string; dir: boolean; children: Node[] }
 interface NameDialog { title: string; initial: string; submit: (value: string) => Promise<unknown> | unknown }
+interface InlineRename { path: string; value: string; error: string | null }
 
 const TREE_MOVE_MIME = "application/x-mosaic-tree-path";
+const CLICK_DELAY_MS = 180;
 
 /** Builds a nested tree from the flat backend listing (hidden entries are not shown). */
 function buildTree(entries: DirEntryDto[]): Node[] {
@@ -52,10 +54,20 @@ export function FolderTree() {
   const openFile = useOpenFile();
   const ops = useFileOps();
   const { importImages, importMarkdown } = useImport();
-  // Interim: opens the image picker, then the Markdown picker. Replace with a single picker in useImport.
+  // The import hook currently exposes separate pickers for images and Markdown.
   const importFiles = async () => { await importImages(); await importMarkdown(); };
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<NameDialog | null>(null);
+  const [renameDraft, setRenameDraft] = useState<InlineRename | null>(null);
+  const renameBusy = useRef(false);
+  const cancelRename = useRef(false);
+  const clickTimer = useRef<number | null>(null);
+  const cancelPendingClick = () => {
+    if (clickTimer.current === null) return;
+    window.clearTimeout(clickTimer.current);
+    clickTimer.current = null;
+  };
+  useEffect(() => cancelPendingClick, []);
   const [deleteTarget, setDeleteTarget] = useState<Node | null>(null);
   const [focusedPath, setFocusedPath] = useState<string | null>(null);
   const [draggedNode, setDraggedNode] = useState<{ path: string; dir: boolean } | null>(null);
@@ -80,6 +92,19 @@ export function FolderTree() {
     return next;
   });
   const target = selectedFolder ?? "";
+
+  const activateNode = (node: Node) => {
+    if (node.dir) {
+      void selectFolder(node.path);
+      setCollapsed((state) => {
+        if (!state.has(node.path)) return state;
+        const next = new Set(state);
+        next.delete(node.path);
+        return next;
+      });
+    } else if (isMarkdown(node.path)) void openFile(node.path);
+    else void ops.revealOnDisk(node.path);
+  };
 
   /** Where a drop on this row lands: a folder row is its own target, a file row targets its parent folder. */
   const dropFolderOf = (node: Node) => (node.dir ? node.path : dirname(node.path));
@@ -107,20 +132,79 @@ export function FolderTree() {
     void ops.move(sourcePath, join(folderPath, basename(sourcePath))).catch(() => undefined);
   };
 
-  const rename = (node: Node) => setDialog({
-    title: `Rename ${node.name}`,
-    initial: node.name,
-    submit: (value) => ops.rename(node.path, value),
+  const beginRename = (node: Node) => {
+    cancelPendingClick();
+    cancelRename.current = false;
+    setRenameDraft({ path: node.path, value: node.name, error: null });
+  };
+
+  const commitRename = async () => {
+    const draft = renameDraft;
+    if (!draft || renameBusy.current) return;
+    if (cancelRename.current) {
+      cancelRename.current = false;
+      return;
+    }
+
+    const value = draft.value.trim();
+    if (!value) {
+      setRenameDraft({ ...draft, error: "Name cannot be empty." });
+      return;
+    }
+    if (value === basename(draft.path)) {
+      setRenameDraft(null);
+      return;
+    }
+
+    renameBusy.current = true;
+    try {
+      await ops.rename(draft.path, value);
+      setRenameDraft(null);
+    } catch (caught) {
+      setRenameDraft((current) => current?.path === draft.path
+        ? { ...current, error: caught instanceof Error ? caught.message : String(caught) }
+        : current);
+    } finally {
+      renameBusy.current = false;
+    }
+  };
+
+  const cancelInlineRename = () => {
+    cancelRename.current = true;
+    setRenameDraft(null);
+  };
+
+  const createFile = (folderPath: string) => setDialog({
+    title: "New file",
+    initial: "untitled.md",
+    submit: (value) => ops.newFile(folderPath, value),
   });
 
-  const handleTreeKeyDown = (event: KeyboardEvent<HTMLButtonElement>, node: Node | null) => {
+  const createFolder = (folderPath: string) => setDialog({
+    title: "New folder",
+    initial: "new-folder",
+    submit: (value) => ops.newFolder(folderPath, value),
+  });
+
+  const importIntoFolder = async (folderPath: string) => {
+    if (useStructureStore.getState().selectedFolder !== folderPath) await selectFolder(folderPath);
+    await importFiles();
+  };
+
+  const moveNode = (node: Node) => setDialog({
+    title: `Move ${node.name}`,
+    initial: node.path,
+    submit: (value) => ops.move(node.path, value),
+  });
+
+  const handleTreeKeyDown = (event: KeyboardEvent<HTMLElement>, node: Node | null) => {
     const root = event.currentTarget.closest<HTMLElement>("[role=tree]");
-    const items = root ? Array.from(root.querySelectorAll<HTMLButtonElement>("[role=treeitem]")) : [];
+    const items = root ? Array.from(root.querySelectorAll<HTMLElement>("[role=treeitem]")) : [];
     const currentItem = event.currentTarget.matches("[role=treeitem]")
       ? event.currentTarget
-      : event.currentTarget.closest("li")?.querySelector<HTMLButtonElement>("[role=treeitem]");
+      : event.currentTarget.closest("li")?.querySelector<HTMLElement>("[role=treeitem]");
     const index = currentItem ? items.indexOf(currentItem) : -1;
-    const focus = (item?: HTMLButtonElement | null) => item?.focus();
+    const focus = (item?: HTMLElement | null) => item?.focus();
 
     switch (event.key) {
       case "ArrowDown":
@@ -171,6 +255,16 @@ export function FolderTree() {
     }
   };
 
+  const renderFolderCommands = (folderPath: string) => (
+    <>
+      <ContextItem onSelect={() => createFile(folderPath)}>New file here</ContextItem>
+      <ContextItem onSelect={() => createFolder(folderPath)}>New folder here</ContextItem>
+      <ContextItem onSelect={() => void importIntoFolder(folderPath)}>
+        <FileUp size={14} />Import files…
+      </ContextItem>
+    </>
+  );
+
   const renderNode = (node: Node, depth: number) => {
     const open = !collapsed.has(node.path);
     const isSelected = node.dir && selectedFolder === node.path;
@@ -179,6 +273,8 @@ export function FolderTree() {
     const isImg = !node.dir && isImage(node.path);
     const canAddToCanvas = canEdit || isImg || (node.dir && canvasFolders.has(node.path));
     const hasChildren = node.dir && node.children.length > 0;
+    const activeRename = renameDraft?.path === node.path ? renameDraft : null;
+    const isRenaming = activeRename !== null;
 
     return (
       <li key={node.path} role="none" className={cn(node.dir && activeDrop === node.path && "rounded-input bg-soft/40 ring-1 ring-accent")}>
@@ -187,6 +283,7 @@ export function FolderTree() {
             <div
               data-tree-drop={dropFolderOf(node)}
               className="group flex min-w-0 items-center rounded-input pr-1 hover:bg-hover"
+              onContextMenu={cancelPendingClick}
               onDragOver={(event) => handleFolderDragOver(event, dropFolderOf(node))}
               onDrop={(event) => handleFolderDrop(event, dropFolderOf(node))}
             >
@@ -204,78 +301,125 @@ export function FolderTree() {
                   {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                 </button>
               ) : <span className="w-6 shrink-0" />}
-              <button
-                type="button"
-                role="treeitem"
-                aria-level={depth + 1}
-                aria-expanded={hasChildren ? open : undefined}
-                aria-selected={isSelected || isActive}
-                data-tree-path={node.path}
-                tabIndex={focusedPath !== null ? (focusedPath === node.path ? 0 : -1) : isSelected || isActive ? 0 : -1}
-                onFocus={() => setFocusedPath(node.path)}
-                draggable
-                onDragStart={(event) => {
-                  setDraggedNode(node);
-                  event.dataTransfer.setData(TREE_MOVE_MIME, node.path);
-                  if (canAddToCanvas) event.dataTransfer.setData(CANVAS_DRAG_MIME, node.path);
-                  event.dataTransfer.effectAllowed = canAddToCanvas ? "copyMove" : "move";
-                }}
-                onDragEnd={() => { setDraggedNode(null); setDropTargetPath(null); }}
-                onClick={() => {
-                  if (node.dir) {
-                    void selectFolder(node.path);
-                    if (collapsed.has(node.path)) toggle(node.path);
-                  } else if (canEdit) void openFile(node.path);
-                  else void ops.revealOnDisk(node.path);
-                }}
-                onKeyDown={(event) => handleTreeKeyDown(event, node)}
-                title={canAddToCanvas ? `Drag to a canvas to add ${node.name}` : node.dir ? node.path : `${node.path} · Reveal on disk`}
-                style={{ paddingLeft: 4 + depth * 18 }}
-                className={cn(
-                  "flex h-[27px] min-w-0 flex-1 items-center gap-2 rounded-input pr-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
-                  isSelected || isActive ? "bg-soft font-semibold text-accent" : "text-fg",
-                )}
-              >
-                {node.dir
-                  ? (open ? <FolderOpen size={14} className="shrink-0 text-muted" /> : <Folder size={14} className="shrink-0 text-muted" />)
+
+              {isRenaming ? (
+                <div
+                  role="treeitem"
+                  tabIndex={-1}
+                  aria-level={depth + 1}
+                  aria-expanded={hasChildren ? open : undefined}
+                  aria-selected={isSelected || isActive}
+                  data-tree-path={node.path}
+                  onFocus={(event) => event.currentTarget.querySelector("input")?.focus()}
+                  className="flex h-[27px] min-w-0 flex-1 items-center gap-2 rounded-input pr-2 text-left text-[13px] text-fg"
+                  style={{ paddingLeft: 4 + depth * 18 }}
+                >
+                  {node.dir
+                    ? (open ? <FolderOpen size={14} className="shrink-0 text-muted" /> : <Folder size={14} className="shrink-0 text-muted" />)
                     : isImg ? <ImageIcon size={14} className="shrink-0 text-muted" /> : canEdit ? <FileText size={14} className="shrink-0 text-muted" /> : <ExternalLink size={14} className="shrink-0 text-muted" />}
-                <span className="truncate">{node.name}</span>
-                <span className="ml-auto flex shrink-0 items-center gap-1.5">
-                  {!node.dir && unversioned.has(node.path) && <StatusDot tone="amber" title="Changes not yet in a version" />}
-                  {node.dir && canvasFolders.has(node.path) && <LayoutGrid size={11} className="text-accent" aria-label="Contains Markdown documents" />}
-                </span>
-              </button>
-              <Menu>
-                <MenuTrigger asChild>
-                  <button
-                    type="button"
-                    onClick={(event) => event.stopPropagation()}
-                    aria-label={`Actions for ${node.path}`}
-                    title={`Actions for ${node.path}`}
-                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded text-muted opacity-0 transition-opacity hover:bg-soft hover:text-fg focus:opacity-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent group-hover:opacity-100"
-                  >
-                    <MoreHorizontal size={14} />
-                  </button>
-                </MenuTrigger>
-                <MenuContent align="end">
-                  {!node.dir && canEdit && <MenuItem onSelect={() => void openFile(node.path)}>Open in editor</MenuItem>}
-                  {!node.dir && !canEdit && <MenuItem onSelect={() => void ops.revealOnDisk(node.path)}>Reveal on disk</MenuItem>}
-                  {!node.dir && (canEdit || isImg) && <MenuItem onSelect={() => void ops.revealOnCanvas(node.path)}>Reveal on canvas</MenuItem>}
-                  {node.dir && <MenuItem onSelect={() => setDialog({ title: "New file", initial: "untitled.md", submit: (value) => ops.newFile(node.path, value) })}>New file here</MenuItem>}
-                  <MenuItem onSelect={() => rename(node)}>Rename…</MenuItem>
-                  <MenuItem onSelect={() => setDialog({ title: `Move ${node.name}`, initial: node.path, submit: (value) => ops.move(node.path, value) })}>Move…</MenuItem>
-                  <MenuItem danger onSelect={() => setDeleteTarget(node)}>Move to trash…</MenuItem>
-                </MenuContent>
-              </Menu>
+                  <input
+                    autoFocus
+                    value={activeRename.value}
+                    aria-label={`Rename ${node.name}`}
+                    aria-invalid={Boolean(activeRename.error)}
+                    title={activeRename.error ?? undefined}
+                    onFocus={(event) => { setFocusedPath(node.path); event.currentTarget.select(); }}
+                    onChange={(event) => setRenameDraft((current) => current ? { ...current, value: event.target.value, error: null } : current)}
+                    onBlur={() => void commitRename()}
+                    onKeyDown={(event) => {
+                      event.stopPropagation();
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void commitRename();
+                      } else if (event.key === "Escape") {
+                        event.preventDefault();
+                        cancelInlineRename();
+                      }
+                    }}
+                    className={cn("h-6 min-w-0 flex-1 rounded border bg-card px-1.5 text-[13px] text-fg outline-none", activeRename.error ? "border-danger" : "border-accent")}
+                  />
+                  <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                    {!node.dir && unversioned.has(node.path) && <StatusDot tone="amber" title="Changes not yet in a version" />}
+                    {node.dir && canvasFolders.has(node.path) && <LayoutGrid size={11} className="text-accent" aria-label="Contains Markdown documents" />}
+                  </span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  role="treeitem"
+                  aria-level={depth + 1}
+                  aria-expanded={hasChildren ? open : undefined}
+                  aria-selected={isSelected || isActive}
+                  data-tree-path={node.path}
+                  tabIndex={focusedPath !== null ? (focusedPath === node.path ? 0 : -1) : isSelected || isActive ? 0 : -1}
+                  onFocus={() => setFocusedPath(node.path)}
+                  draggable
+                  onDragStart={(event) => {
+                    cancelPendingClick();
+                    setDraggedNode(node);
+                    event.dataTransfer.setData(TREE_MOVE_MIME, node.path);
+                    if (canAddToCanvas) event.dataTransfer.setData(CANVAS_DRAG_MIME, node.path);
+                    event.dataTransfer.effectAllowed = canAddToCanvas ? "copyMove" : "move";
+                  }}
+                  onDragEnd={() => { setDraggedNode(null); setDropTargetPath(null); }}
+                  onClick={(event) => {
+                    cancelPendingClick();
+                    if (event.detail === 0) activateNode(node);
+                    else if (event.detail === 1) {
+                      clickTimer.current = window.setTimeout(() => {
+                        clickTimer.current = null;
+                        activateNode(node);
+                      }, CLICK_DELAY_MS);
+                    }
+                  }}
+                  onDoubleClick={(event) => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    beginRename(node);
+                  }}
+                  onKeyDown={(event) => handleTreeKeyDown(event, node)}
+                  title={canAddToCanvas ? `Drag to a canvas to add ${node.name}` : node.dir ? node.path : `${node.path} · Reveal on disk`}
+                  style={{ paddingLeft: 4 + depth * 18 }}
+                  className={cn(
+                    "flex h-[27px] min-w-0 flex-1 items-center gap-2 rounded-input pr-2 text-left text-[13px] transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent",
+                    isSelected || isActive ? "bg-soft font-semibold text-accent" : "text-fg",
+                  )}
+                >
+                  {node.dir
+                    ? (open ? <FolderOpen size={14} className="shrink-0 text-muted" /> : <Folder size={14} className="shrink-0 text-muted" />)
+                    : isImg ? <ImageIcon size={14} className="shrink-0 text-muted" /> : canEdit ? <FileText size={14} className="shrink-0 text-muted" /> : <ExternalLink size={14} className="shrink-0 text-muted" />}
+                  <span className="truncate">{node.name}</span>
+                  <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                    {!node.dir && unversioned.has(node.path) && <StatusDot tone="amber" title="Changes not yet in a version" />}
+                    {node.dir && canvasFolders.has(node.path) && <LayoutGrid size={11} className="text-accent" aria-label="Contains Markdown documents" />}
+                  </span>
+                </button>
+              )}
             </div>
           </ContextTrigger>
           <ContextContent>
-            {!node.dir && canEdit && <ContextItem onSelect={() => void openFile(node.path)}>Open in editor</ContextItem>}
-            {!node.dir && !canEdit && <ContextItem onSelect={() => void ops.revealOnDisk(node.path)}>Reveal on disk</ContextItem>}
-            {!node.dir && (canEdit || isImg) && <ContextItem onSelect={() => void ops.revealOnCanvas(node.path)}>Reveal on canvas</ContextItem>}
-            {node.dir && <ContextItem onSelect={() => setDialog({ title: "New file", initial: "untitled.md", submit: (value) => ops.newFile(node.path, value) })}>New file here</ContextItem>}
-            <ContextItem onSelect={() => rename(node)}>Rename…</ContextItem>
-            <ContextItem onSelect={() => setDialog({ title: `Move ${node.name}`, initial: node.path, submit: (value) => ops.move(node.path, value) })}>Move…</ContextItem>
+            {node.dir ? (
+              <>
+                <ContextItem onSelect={() => {
+                  void selectFolder(node.path);
+                  if (collapsed.has(node.path)) toggle(node.path);
+                }}>Open folder canvas</ContextItem>
+                <ContextItem onSelect={() => void ops.revealOnDisk(node.path)}>Reveal on disk</ContextItem>
+                <ContextSeparator />
+                {renderFolderCommands(node.path)}
+              </>
+            ) : (
+              <>
+                {canEdit && <ContextItem onSelect={() => void openFile(node.path)}>Open in editor</ContextItem>}
+                <ContextItem onSelect={() => void ops.openInExternalEditor(node.path)}>Open in external editor</ContextItem>
+                <ContextItem onSelect={() => void ops.viewHistory(node.path)}>View history</ContextItem>
+                <ContextItem onSelect={() => void ops.revealOnDisk(node.path)}>Reveal on disk</ContextItem>
+                {(canEdit || isImg) && <ContextItem onSelect={() => void ops.revealOnCanvas(node.path)}>Reveal on canvas</ContextItem>}
+              </>
+            )}
+            <ContextSeparator />
+            <ContextItem onSelect={() => beginRename(node)}>Rename</ContextItem>
+            <ContextItem onSelect={() => moveNode(node)}>Move…</ContextItem>
             <ContextSeparator />
             <ContextItem danger onSelect={() => setDeleteTarget(node)}>Move to trash…</ContextItem>
           </ContextContent>
@@ -292,10 +436,10 @@ export function FolderTree() {
         <Menu>
           <MenuTrigger asChild><Button variant="ghost" size="icon" aria-label="New"><Plus size={16} /></Button></MenuTrigger>
           <MenuContent align="end">
-            <MenuItem onSelect={() => setDialog({ title: "New folder", initial: "new-folder", submit: (value) => ops.newFolder(target, value) })}>New folder</MenuItem>
-            <MenuItem onSelect={() => setDialog({ title: "New file", initial: "untitled.md", submit: (value) => ops.newFile(target, value) })}>New file</MenuItem>
+            <MenuItem onSelect={() => createFolder(target)}>New folder</MenuItem>
+            <MenuItem onSelect={() => createFile(target)}>New file</MenuItem>
             <MenuSeparator />
-            <MenuItem onSelect={() => void importFiles()}><FileUp size={14} />Import files…</MenuItem>
+            <MenuItem onSelect={() => void importIntoFolder(target)}><FileUp size={14} />Import files…</MenuItem>
           </MenuContent>
         </Menu>
       </div>
@@ -309,21 +453,30 @@ export function FolderTree() {
         className={cn("scroll-y min-h-0 flex-1 px-2 pb-3", activeDrop === "" && "rounded-input ring-1 ring-inset ring-accent")}
       >
         <li role="none">
-          <button
-            type="button"
-            role="treeitem"
-            aria-level={1}
-            aria-selected={selectedFolder === ""}
-            data-tree-path=""
-            tabIndex={focusedPath !== null ? (focusedPath === "" ? 0 : -1) : selectedFolder === "" || selectedFolder === null ? 0 : -1}
-            onFocus={() => setFocusedPath("")}
-            onClick={() => void selectFolder("")}
-            onKeyDown={(event) => handleTreeKeyDown(event, null)}
-            className={cn("flex h-[27px] w-full items-center gap-2 rounded-input px-2 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", selectedFolder === "" ? "bg-soft font-semibold text-accent" : "text-fg hover:bg-hover")}
-          >
-            <FolderOpen size={14} className="shrink-0 text-muted" />
-            <span>Project root</span>
-          </button>
+          <ContextMenu>
+            <ContextTrigger asChild>
+              <button
+                type="button"
+                role="treeitem"
+                aria-level={1}
+                aria-selected={selectedFolder === ""}
+                data-tree-path=""
+                tabIndex={focusedPath !== null ? (focusedPath === "" ? 0 : -1) : selectedFolder === "" || selectedFolder === null ? 0 : -1}
+                onFocus={() => setFocusedPath("")}
+                onClick={() => void selectFolder("")}
+                onKeyDown={(event) => handleTreeKeyDown(event, null)}
+                className={cn("flex h-[27px] w-full items-center gap-2 rounded-input px-2 text-left text-[13px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent", selectedFolder === "" ? "bg-soft font-semibold text-accent" : "text-fg hover:bg-hover")}
+              >
+                <FolderOpen size={14} className="shrink-0 text-muted" />
+                <span>Project root</span>
+              </button>
+            </ContextTrigger>
+            <ContextContent>
+              <ContextItem onSelect={() => void selectFolder("")}>Open root canvas</ContextItem>
+              <ContextSeparator />
+              {renderFolderCommands("")}
+            </ContextContent>
+          </ContextMenu>
         </li>
         {nodes.map((node) => renderNode(node, 0))}
         {nodes.length === 0 && <li role="none" className="px-3 py-6 text-center text-muted">This project has no visible files yet.</li>}
