@@ -41,13 +41,27 @@ export function Manuscript({ selectedOccurrence, scrollRequest, onSelectOccurren
 
   const shown = usePreviewValue(snapshot, snapshot.source.length);
 
+  const handledRequest = useRef(0);
+
   useEffect(() => {
     const container = scrollContainer.current;
-    if (selectedOccurrence === null || !container) return;
+    if (selectedOccurrence === null || !container || handledRequest.current === scrollRequest) return;
+    const expectedPath = order[selectedOccurrence];
+    if (!expectedPath) return;
+
     const scrollToSelection = () => {
-      const target = container.querySelector<HTMLElement>(`[data-book-occurrence="${selectedOccurrence}"]`);
+      // A previous Markdown scan may remain visible until the next scan completes. Match both
+      // the occurrence and its path so an old node at the same index cannot steal the scroll.
+      const candidates = container.querySelectorAll<HTMLElement>(`[data-book-occurrence="${selectedOccurrence}"]`);
+      let target: HTMLElement | null = null;
+      for (let index = 0; index < candidates.length; index += 1) {
+        const candidate = candidates.item(index);
+        if (candidate.dataset.bookPath === expectedPath) { target = candidate; break; }
+      }
       if (!target) return false;
-      target.scrollIntoView({ behavior: "smooth", block: "start" });
+      handledRequest.current = scrollRequest;
+      const top = container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top;
+      container.scrollTo({ top, behavior: "smooth" });
       return true;
     };
     if (scrollToSelection()) return;
@@ -56,7 +70,7 @@ export function Manuscript({ selectedOccurrence, scrollRequest, onSelectOccurren
     });
     observer.observe(container, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [selectedOccurrence, scrollRequest, shown]);
+  }, [selectedOccurrence, scrollRequest, shown, order]);
 
   if (order.length === 0) {
     return <EmptyState title="Select a canvas graph with Markdown pieces" />;
@@ -68,11 +82,20 @@ export function Manuscript({ selectedOccurrence, scrollRequest, onSelectOccurren
         ref={scrollContainer}
         className="scroll-y min-h-0 flex-1 px-6 py-8"
         onClick={(event) => {
-          if ((event.target as Element).closest("a")) return;
-          const target = (event.target as Element).closest<HTMLElement>("[data-book-occurrence]");
+          if (!(event.target instanceof Element)) return;
+          // Interactive Markdown elements must keep their own behavior. In particular, GFM task
+          // checkboxes are rendered inside the same source-marked list items as document text.
+          if (event.target.closest("a, button, input, textarea, select, summary, [contenteditable='true'], [role='button']")) return;
+
+          const target = event.target.closest<HTMLElement>("[data-book-occurrence]");
           const occurrence = Number(target?.dataset.bookOccurrence);
           const path = target?.dataset.bookPath;
-          if (Number.isInteger(occurrence) && path) {
+          if (
+            Number.isSafeInteger(occurrence)
+            && occurrence >= 0
+            && path
+            && useBookStore.getState().readingOrder[occurrence] === path
+          ) {
             onSelectOccurrence(occurrence);
             if (!isImage(path)) void openFile(path);
           }

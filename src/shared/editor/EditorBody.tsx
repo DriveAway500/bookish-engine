@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { Compartment, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
@@ -35,7 +35,7 @@ const roExt = (ro: boolean) => [EditorState.readOnly.of(ro), EditorView.editable
  * One EditorView for the whole panel; per-tab EditorState (undo history, selection) is cached and swapped on tab change.
  * The store buffer is the source of truth: user input flows in via setBuffer, external reloads flow back via dispatch.
  */
-export function EditorBody({ tabId, readOnly }: { tabId: string; readOnly: boolean }) {
+export function EditorBody({ tabId, readOnly, visible = true }: { tabId: string; readOnly: boolean; visible?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const states = useRef(new Map<string, EditorState>());
@@ -55,26 +55,62 @@ export function EditorBody({ tabId, readOnly }: { tabId: string; readOnly: boole
       ],
     });
 
-  // mount once
-  useEffect(() => {
+  // Mount the view before paint so the visible editor starts with the selected document.
+  useLayoutEffect(() => {
     const v = new EditorView({ state: makeState(buffer), parent: host.current! });
     view.current = v;
     current.current = tabId;
+    if (
+      !readOnly
+      && useEditorStore.getState().activeTabId === tabId
+      && host.current?.getClientRects().length
+    ) v.focus();
     return () => { v.destroy(); view.current = null; };
   }, []);
 
-  // switch tab
-  useEffect(() => {
+  // Keep the tab heading and CodeMirror document in sync within the same paint. A passive effect
+  // leaves a window where typing can still be written to the previously active tab.
+  useLayoutEffect(() => {
     const v = view.current;
-    if (!v || current.current === tabId) return;
-    if (current.current) states.current.set(current.current, v.state);
-    const next = states.current.get(tabId) ?? makeState(useEditorStore.getState().buffers[tabId] ?? "");
-    silent.current = true;
-    v.setState(next);
-    silent.current = false;
-    current.current = tabId;
+    if (!v) return;
+    const changedTab = current.current !== tabId;
+    if (changedTab) {
+      const previous = current.current;
+      if (previous) {
+        if (useEditorStore.getState().tabs.some((tab) => tab.id === previous)) {
+          states.current.set(previous, v.state);
+        } else {
+          states.current.delete(previous);
+        }
+      }
+      const next = states.current.get(tabId) ?? makeState(useEditorStore.getState().buffers[tabId] ?? "");
+      states.current.delete(tabId);
+      silent.current = true;
+      v.setState(next);
+      silent.current = false;
+      current.current = tabId;
+    }
     v.dispatch({ effects: roCompartment.reconfigure(roExt(readOnly)) });
-  }, [tabId]);
+    if (
+      changedTab
+      && !readOnly
+      && useEditorStore.getState().activeTabId === tabId
+      && host.current?.getClientRects().length
+    ) v.focus();
+  }, [tabId, readOnly]);
+
+  useLayoutEffect(() => {
+    if (visible) view.current?.requestMeasure();
+  }, [visible]);
+
+  // Cached EditorStates must not outlive their tabs. Reopening a closed path should not revive
+  // its old undo history or cursor state.
+  useEffect(() => useEditorStore.subscribe((state) => {
+    const openIds = new Set(state.tabs.map((tab) => tab.id));
+    for (const id of states.current.keys()) {
+      if (!openIds.has(id)) states.current.delete(id);
+    }
+  }), []);
 
   // external buffer changes (reload from disk, conflict resolution)
   useEffect(() => {
@@ -86,14 +122,19 @@ export function EditorBody({ tabId, readOnly }: { tabId: string; readOnly: boole
     silent.current = false;
   }, [buffer, tabId]);
 
-  useEffect(() => { view.current?.dispatch({ effects: roCompartment.reconfigure(roExt(readOnly)) }); }, [readOnly]);
-
   // Rule 1: opening a file focuses CodeMirror
   useEffect(() => {
-    const focus = () => { if (!readOnly) view.current?.focus(); };
+    const focus = (event: Event) => {
+      if (
+        !readOnly
+        && event instanceof CustomEvent
+        && event.detail === tabId
+        && useEditorStore.getState().activeTabId === tabId
+      ) view.current?.focus();
+    };
     window.addEventListener(FOCUS_EDITOR_EVENT, focus);
     return () => window.removeEventListener(FOCUS_EDITOR_EVENT, focus);
-  }, [readOnly]);
+  }, [readOnly, tabId]);
 
   return <div ref={host} className="h-full min-h-0 flex-1 overflow-hidden" />;
 }

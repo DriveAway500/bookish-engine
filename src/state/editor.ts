@@ -136,7 +136,9 @@ export const useEditorStore = create<EditorState>()(
           if (idx < 0) return;
           const next = tabs.filter((tab) => tab.id !== tabId);
           const rest = (record: Record<string, unknown>) => Object.fromEntries(Object.entries(record).filter(([key]) => key !== tabId));
-          const nextActive = activeTabId === tabId ? (next[idx] ?? next[idx - 1] ?? null)?.id ?? null : activeTabId;
+          const nextActive = activeTabId !== tabId && next.some((tab) => tab.id === activeTabId)
+            ? activeTabId
+            : (next[idx] ?? next[idx - 1] ?? next[0] ?? null)?.id ?? null;
           clearTimeout(timers.get(tabId));
           timers.delete(tabId);
           set((s) => ({
@@ -149,7 +151,13 @@ export const useEditorStore = create<EditorState>()(
           if (next.length === 0) useUiConfigStore.getState().setEditorVisible(false);
         },
 
-        closeOthers: async (tabId) => { for (const tab of get().tabs) if (tab.id !== tabId && !tab.pinned) await get().close(tab.id); get().activate(tabId); },
+        closeOthers: async (tabId) => {
+          if (!get().tabs.some((tab) => tab.id === tabId)) return;
+          for (const tab of [...get().tabs]) {
+            if (tab.id !== tabId && !tab.pinned) await get().close(tab.id);
+          }
+          get().activate(tabId);
+        },
         closeAll: async () => { for (const tab of [...get().tabs]) if (!tab.pinned) await get().close(tab.id); },
         closeByPath: async (path) => { for (const tab of get().tabs.filter((entry) => entry.path === path)) await get().close(tab.id); },
         closePaths: async (path) => {
@@ -173,9 +181,12 @@ export const useEditorStore = create<EditorState>()(
           set((state) => {
             const tabs = state.tabs.filter((tab) => !ids.has(tab.id));
             const rest = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => !ids.has(id)));
+            const activeTabId = state.activeTabId && tabs.some((tab) => tab.id === state.activeTabId)
+              ? state.activeTabId
+              : tabs[0]?.id ?? null;
             return {
               tabs,
-              activeTabId: state.activeTabId && ids.has(state.activeTabId) ? tabs[0]?.id ?? null : state.activeTabId,
+              activeTabId,
               buffers: rest(state.buffers),
               savedContent: rest(state.savedContent),
               saveState: rest(state.saveState),
@@ -184,9 +195,18 @@ export const useEditorStore = create<EditorState>()(
           if (get().tabs.length === 0) useUiConfigStore.getState().setEditorVisible(false);
         },
 
-        activate: (tabId) => { set({ activeTabId: tabId }); useUiConfigStore.getState().setEditorVisible(true); },
+        activate: (tabId) => {
+          if (!get().tabs.some((tab) => tab.id === tabId)) return;
+          set({ activeTabId: tabId });
+          useUiConfigStore.getState().setEditorVisible(true);
+        },
         togglePin: (tabId) => set((s) => ({ tabs: s.tabs.map((tab) => (tab.id === tabId ? { ...tab, pinned: !tab.pinned } : tab)) })),
-        reorder: (fromId, toId) => set((s) => ({ tabs: arrayMove(s.tabs, s.tabs.findIndex((tab) => tab.id === fromId), s.tabs.findIndex((tab) => tab.id === toId)) })),
+        reorder: (fromId, toId) => set((s) => {
+          const from = s.tabs.findIndex((tab) => tab.id === fromId);
+          const to = s.tabs.findIndex((tab) => tab.id === toId);
+          if (from < 0 || to < 0 || from === to) return s;
+          return { tabs: arrayMove(s.tabs, from, to) };
+        }),
 
         setBuffer: (tabId, content) => {
           const tab = get().tabs.find((entry) => entry.id === tabId);

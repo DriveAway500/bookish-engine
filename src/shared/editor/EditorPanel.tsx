@@ -51,7 +51,9 @@ export function EditorPanel() {
       <div className="px-7 pb-3 pt-5"><Eyebrow className="tracking-[0.1em]">{breadcrumbOf(tab.currentPath ?? tab.path)}</Eyebrow></div>
 
       <div className="flex min-h-0 flex-1">
-        {mode !== "preview" && <div className="flex min-w-0 flex-1"><EditorBody tabId={tab.id} readOnly={tab.readOnly} /></div>}
+        <div className={mode === "preview" ? "hidden" : "flex min-w-0 flex-1"} aria-hidden={mode === "preview"}>
+          <EditorBody tabId={tab.id} readOnly={tab.readOnly} visible={mode !== "preview"} />
+        </div>
         {mode === "split" && <div className="w-px bg-border" />}
         {mode !== "write" && <div className="min-w-0 flex-1"><MarkdownPreview source={buffer} baseDir={dirname(tab.currentPath ?? tab.path)} /></div>}
       </div>

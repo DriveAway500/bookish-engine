@@ -14,7 +14,11 @@ export function useOpenFile() {
     }
     try {
       const id = await useEditorStore.getState().open(path, opts);
-      window.dispatchEvent(new CustomEvent(FOCUS_EDITOR_EVENT, { detail: id }));
+      // An asynchronous open may finish after the user has selected another tab. Do not send
+      // a stale focus request to the editor in that case.
+      if (useEditorStore.getState().activeTabId === id) {
+        window.dispatchEvent(new CustomEvent(FOCUS_EDITOR_EVENT, { detail: id }));
+      }
       return id;
     } catch {
       return null; // the store already reported the backend error

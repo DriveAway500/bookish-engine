@@ -105,7 +105,14 @@ type Scan = { source: string; segments?: SourceSegment[]; baseDir: string; block
  * text arrives, the last complete result stays on screen (`undefined` on the very first render). `null`
  * means "render the whole text in one pass" (small source, or one that cannot be split safely).
  */
-function useChunks(source: string, segments: SourceSegment[] | undefined, baseDir: string, enabled: boolean): ChunkData[] | null | undefined {
+interface ChunkView {
+  chunks: ChunkData[] | null;
+  /** Metadata must belong to the same source snapshot as `chunks`. */
+  segments?: SourceSegment[];
+  baseDir: string;
+}
+
+function useChunks(source: string, segments: SourceSegment[] | undefined, baseDir: string, enabled: boolean): ChunkView | null | undefined {
   const owner = useRef({}).current;
   const split = enabled && source.length >= CHUNK_FROM_CHARS;
   const [scan, setScan] = useState<Scan | null>(null);
@@ -119,17 +126,25 @@ function useChunks(source: string, segments: SourceSegment[] | undefined, baseDi
     return () => { live = false; };
   }, [split, source, segments, baseDir, owner]);
 
-  const chunks = useMemo(() => {
+  // Keep the last complete render while a new scan is pending, but keep its source metadata
+  // attached to it. Returning only `chunks` here caused MarkdownImpl to combine old chunk text
+  // with the newest SourceSegment array, assigning clicks to unrelated files/occurrences.
+  const result = useMemo<ChunkView | undefined>(() => {
     if (!split || !scan) return undefined;
-    return scan.blocks ? groupBlocks(scan.source, scan.blocks, scan.segments, scan.baseDir) : null;
+    return {
+      chunks: scan.blocks ? groupBlocks(scan.source, scan.blocks, scan.segments, scan.baseDir) : null,
+      segments: scan.segments,
+      baseDir: scan.baseDir,
+    };
   }, [split, scan]);
 
-  return split ? chunks : null;
+  return split ? result : null;
 }
 
 function MarkdownImpl({ source, skipFirstH1 = false, className, baseDir = "", segments }: MarkdownProps) {
-  const chunks = useChunks(source, segments, baseDir, !skipFirstH1);
+  const chunkView = useChunks(source, segments, baseDir, !skipFirstH1);
   const [limit, setLimit] = useState(FIRST_CHUNKS);
+  const chunks = chunkView?.chunks;
   const total = chunks?.length ?? 0;
 
   // Mount the rest of a long document in time-sliced steps: typing and scrolling keep priority.
@@ -138,12 +153,17 @@ function MarkdownImpl({ source, skipFirstH1 = false, className, baseDir = "", se
   }, [limit, total]);
 
   const rootClass = className ? `md-root ${className}` : "md-root";
-  if (chunks === undefined) return <div className={rootClass} aria-busy="true" />;
+  if (chunkView === undefined) return <div className={rootClass} aria-busy="true" />;
+
+  // A successful chunk result carries its own segment map and base directory. The unchunked
+  // fallback uses the current source and its current metadata as one coherent snapshot.
+  const renderSegments = chunks ? chunkView?.segments : segments;
+  const renderBaseDir = chunks ? (chunkView?.baseDir ?? baseDir) : baseDir;
   return (
     <div className={rootClass}>
       {chunks
-        ? chunks.slice(0, limit).map((c) => <Chunk key={c.key} text={c.text} baseDir={c.baseDir} skipFirstH1={false} segments={segments} sourceStart={c.sourceStart} />)
-        : <Chunk text={source} baseDir={segments?.[0]?.baseDir ?? baseDir} skipFirstH1={skipFirstH1} segments={segments} sourceStart={0} />}
+        ? chunks.slice(0, limit).map((c) => <Chunk key={c.key} text={c.text} baseDir={c.baseDir} skipFirstH1={false} segments={renderSegments} sourceStart={c.sourceStart} />)
+        : <Chunk text={source} baseDir={renderSegments?.[0]?.baseDir ?? renderBaseDir} skipFirstH1={skipFirstH1} segments={renderSegments} sourceStart={0} />}
     </div>
   );
 }

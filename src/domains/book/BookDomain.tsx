@@ -13,6 +13,8 @@ export function BookDomain() {
   const [format, setFormat] = useState<ExportFormat | null>(null);
   const [selection, setSelection] = useState({ occurrence: null as number | null, request: 0 });
   const selectOccurrence = (occurrence: number) => setSelection((current) => ({ occurrence, request: current.request + 1 }));
+  // Preview clicks mark the item without asking for a scroll.
+  const markOccurrence = (occurrence: number) => setSelection((current) => ({ ...current, occurrence }));
   const initialOrderRefresh = useRef(false);
   const requestedGraph = useRef<{
     folder: string | null;
@@ -23,6 +25,7 @@ export function BookDomain() {
   const tree = useProjectStore((s) => s.tree);
   const structureFolder = useStructureStore((s) => s.selectedFolder);
   const sourceFolder = useBookStore((s) => s.sourceFolder);
+  const readingOrder = useBookStore((s) => s.readingOrder);
   const orderFolder = useBookStore((s) => s.orderFolder);
   const orderLoading = useBookStore((s) => s.orderLoading);
   const selectSource = useBookStore((s) => s.selectSource);
@@ -33,6 +36,12 @@ export function BookDomain() {
   const folders = useMemo(() => canvasFolders(tree), [tree]);
 
   useEffect(() => { if (!loaded) void useBookStore.getState().load(); }, [loaded]);
+
+  // An occurrence index only has meaning within one reading-order snapshot. Clear the selection
+  // when the source/order changes so a previous index cannot point at a different file.
+  useEffect(() => {
+    setSelection((current) => ({ ...current, occurrence: null }));
+  }, [sourceFolder, readingOrder]);
 
   useEffect(() => {
     if (!loaded) return;
@@ -63,7 +72,7 @@ export function BookDomain() {
         <PanelGroup direction="horizontal" onLayout={onLayout}>
           <Panel defaultSize={initial[0]} minSize={16} maxSize={40} className="border-r border-border"><ReadingOrder selectedOccurrence={selection.occurrence} onSelectOccurrence={selectOccurrence} /></Panel>
           <PanelResizeHandle className="resize-handle" />
-          <Panel defaultSize={initial[1]} minSize={35} className="bg-canvas"><Manuscript selectedOccurrence={selection.occurrence} scrollRequest={selection.request} onSelectOccurrence={selectOccurrence} /></Panel>
+          <Panel defaultSize={initial[1]} minSize={35} className="bg-canvas"><Manuscript selectedOccurrence={selection.occurrence} scrollRequest={selection.request} onSelectOccurrence={markOccurrence} /></Panel>
         </PanelGroup>
       </div>
       <ExportModal format={format} onClose={() => setFormat(null)} />
