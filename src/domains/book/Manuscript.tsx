@@ -61,7 +61,8 @@ export function Manuscript({ selectedOccurrence, scrollRequest, onSelectOccurren
       if (!target) return false;
       handledRequest.current = scrollRequest;
       const top = container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top;
-      container.scrollTo({ top, behavior: "smooth" });
+      // Instant on purpose: the animated scroll coincided with visual glitches in the tabs.
+      container.scrollTo({ top });
       return true;
     };
     if (scrollToSelection()) return;

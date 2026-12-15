@@ -39,6 +39,8 @@ export const tabIdOf = (kind: Tab["kind"], path: string) => `${kind}:${path}`;
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Last content handed to the backend per path; confirmed by file:saved or a clean snapshot. */
 const inFlight = new Map<string, string>();
+/** Counts tab choices, so a file that finishes loading late cannot steal the active tab. */
+let latestChoice = 0;
 
 interface EditorState {
   tabs: Tab[];
@@ -86,6 +88,7 @@ export const useEditorStore = create<EditorState>()(
         open: async (path, opts = {}) => {
           const kind = opts.kind ?? "current";
           const id = tabIdOf(kind, path);
+          const choice = ++latestChoice;
           if (!get().tabs.some((tab) => tab.id === id)) {
             let content = opts.content;
             let backendReadOnly = false;
@@ -124,7 +127,7 @@ export const useEditorStore = create<EditorState>()(
               saveState: { ...s.saveState, [id]: "clean" },
             }));
           }
-          set({ activeTabId: id });
+          if (choice === latestChoice || get().activeTabId === null) set({ activeTabId: id });
           useUiConfigStore.getState().setEditorVisible(true);
           return id;
         },
@@ -197,6 +200,7 @@ export const useEditorStore = create<EditorState>()(
 
         activate: (tabId) => {
           if (!get().tabs.some((tab) => tab.id === tabId)) return;
+          latestChoice += 1;
           set({ activeTabId: tabId });
           useUiConfigStore.getState().setEditorVisible(true);
         },
