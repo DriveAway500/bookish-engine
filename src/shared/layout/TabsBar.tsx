@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
@@ -17,6 +17,18 @@ export function TabsBar() {
   const openFile = useOpenFile();
   const [picker, setPicker] = useState(false);
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 5 } }));
+  const strip = useRef<HTMLDivElement>(null);
+
+  // Keep the active tab visible. Only the strip scrolls: scrollIntoView would also move ancestors.
+  useEffect(() => {
+    const box = strip.current;
+    const tab = box?.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+    if (!box || !tab) return;
+    const bounds = box.getBoundingClientRect();
+    const rect = tab.getBoundingClientRect();
+    if (rect.left < bounds.left) box.scrollLeft -= bounds.left - rect.left;
+    else if (rect.right > bounds.right) box.scrollLeft += rect.right - bounds.right;
+  }, [activeId, tabs]);
 
   const onDragEnd = (e: DragEndEvent) => {
     if (e.over && e.active.id !== e.over.id) useEditorStore.getState().reorder(String(e.active.id), String(e.over.id));
@@ -27,7 +39,12 @@ export function TabsBar() {
       {tabs.length === 0 && <span className="flex items-center px-4 text-xs text-faint">No file open</span>}
       <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}>
         <SortableContext items={tabs.map((t) => t.id)} strategy={horizontalListSortingStrategy}>
-          <div className="flex min-w-0 items-stretch overflow-x-auto">
+          <div
+            ref={strip}
+            // A visible scrollbar would squeeze the tabs, so the mouse wheel scrolls the strip instead.
+            onWheel={(e) => { if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) e.currentTarget.scrollLeft += e.deltaY; }}
+            className="flex min-w-0 items-stretch overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+          >
             {tabs.map((t) => <TabItem key={t.id} tab={t} active={t.id === activeId} />)}
           </div>
         </SortableContext>

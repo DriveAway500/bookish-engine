@@ -1,5 +1,5 @@
 import { FileText, Image as ImageIcon } from "lucide-react";
-import { useBookStore, useEditorStore, type ExportWarning } from "@/state";
+import { useBookStore, type ExportWarning } from "@/state";
 import { useOpenFile, useUnversioned } from "@/hooks";
 import { StatusDot } from "@/shared/ui/misc";
 import { basename, dirname, isImage } from "@/lib/paths";
@@ -74,7 +74,6 @@ function Row({ path, index, selected, onSelect }: { path: string; index: number;
 
 function DocRow({ path, index, selected, onSelect }: { path: string; index: number; selected: boolean; onSelect: () => void }) {
   const doc = useBookStore((s) => s.docs[path]);
-  const active = useEditorStore((s) => s.tabs.find((t) => t.id === s.activeTabId)?.path === path);
   const unversioned = useUnversioned().has(path);
   const openFile = useOpenFile();
   const section = dirname(path).split("/").pop()?.replace(/-/g, " ") || "project";
@@ -83,9 +82,9 @@ function DocRow({ path, index, selected, onSelect }: { path: string; index: numb
       <div
         onClick={() => { onSelect(); void openFile(path); }}
         role="button"
-        className={cn("group relative flex cursor-pointer items-start gap-2 rounded-card px-2 py-2 transition-colors duration-150", selected || active ? "bg-soft" : "hover:bg-hover")}
+        className={cn("group relative flex cursor-pointer items-start gap-2 rounded-card px-2 py-2 transition-colors duration-150", selected ? "bg-soft" : "hover:bg-hover")}
       >
-        {(selected || active) && <span className="absolute inset-y-2 left-0 w-[3px] rounded-r bg-accent" />}
+        {selected && <span className="absolute inset-y-2 left-0 w-[3px] rounded-r bg-accent" />}
         <FileText size={13} className="mt-1 shrink-0 text-faint" />
         <span className="mt-0.5 w-5 shrink-0 font-mono text-[10px] text-faint">{String(index + 1).padStart(2, "0")}</span>
         <span className="min-w-0 flex-1">
