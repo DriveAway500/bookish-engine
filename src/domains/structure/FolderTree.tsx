@@ -53,9 +53,7 @@ export function FolderTree() {
   const selectFolder = useSelectFolder();
   const openFile = useOpenFile();
   const ops = useFileOps();
-  const { importImages, importMarkdown } = useImport();
-  // The import hook currently exposes separate pickers for images and Markdown.
-  const importFiles = async () => { await importImages(); await importMarkdown(); };
+  const { importFiles } = useImport();
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dialog, setDialog] = useState<NameDialog | null>(null);
   const [renameDraft, setRenameDraft] = useState<InlineRename | null>(null);
@@ -102,7 +100,7 @@ export function FolderTree() {
         next.delete(node.path);
         return next;
       });
-    } else if (isMarkdown(node.path)) void openFile(node.path);
+    } else if (isCanvasFile(node.path)) void openFile(node.path);
     else void ops.revealOnDisk(node.path);
   };
 
@@ -410,7 +408,7 @@ export function FolderTree() {
               </>
             ) : (
               <>
-                {canEdit && <ContextItem onSelect={() => void openFile(node.path)}>Open in editor</ContextItem>}
+                {(canEdit || isImg) && <ContextItem onSelect={() => void openFile(node.path)}>Open in editor</ContextItem>}
                 <ContextItem onSelect={() => void ops.openInExternalEditor(node.path)}>Open in external editor</ContextItem>
                 <ContextItem onSelect={() => void ops.viewHistory(node.path)}>View history</ContextItem>
                 <ContextItem onSelect={() => void ops.revealOnDisk(node.path)}>Reveal on disk</ContextItem>

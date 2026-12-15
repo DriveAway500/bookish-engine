@@ -52,10 +52,11 @@ function warningLabel(warning: ExportWarning): string {
 
 function ImageRow({ path, index, selected, onSelect }: { path: string; index: number; selected: boolean; onSelect: () => void }) {
   const unversioned = useUnversioned().has(path);
+  const openFile = useOpenFile();
   const section = dirname(path).split("/").pop()?.replace(/-/g, " ") || "project";
   return (
     <li>
-      <button type="button" onClick={onSelect} className={cn("flex w-full items-start gap-2 rounded-card px-2 py-2 text-left", selected ? "bg-soft" : "hover:bg-hover")}>
+      <button type="button" onClick={() => { onSelect(); void openFile(path); }} className={cn("flex w-full items-start gap-2 rounded-card px-2 py-2 text-left", selected ? "bg-soft" : "hover:bg-hover")}>
         <ImageIcon size={13} className="mt-1 shrink-0 text-faint" />
         <span className="mt-0.5 w-5 shrink-0 font-mono text-[10px] text-faint">{String(index + 1).padStart(2, "0")}</span>
         <span className="min-w-0 flex-1">

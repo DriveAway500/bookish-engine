@@ -85,5 +85,11 @@ export function useImport() {
     if (documents.length > 0) await run("markdown", documents, images.length > 0 ? undefined : at);
   }, [run]);
 
-  return { importImages, importMarkdown, importDropped };
+  /** One chooser for both kinds: chaining the two pickers opened the file browser twice. */
+  const importFiles = useCallback(
+    async () => importDropped(await pickFiles("Import files", "Images and Markdown", [...IMAGE_EXTENSIONS, ...MARKDOWN_EXTENSIONS])),
+    [importDropped],
+  );
+
+  return { importImages, importMarkdown, importFiles, importDropped };
 }

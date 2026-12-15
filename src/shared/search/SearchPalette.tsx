@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { FileText, GitCommit, Search, Settings as SettingsIcon, Moon } from "lucide-react";
 import { useProjectStore, useUiConfigStore, useVersionsStore } from "@/state";
 import { useFileOps, useOpenFile } from "@/hooks";
-import { basename, dirname, isHidden, isMarkdown } from "@/lib/paths";
+import { basename, dirname, isHidden, isCanvasFile } from "@/lib/paths";
 import { cn } from "@/lib/utils";
 
 type Hit = { key: string; icon: typeof FileText; title: string; sub?: string; run: () => void };
@@ -32,7 +32,7 @@ export function SearchPalette({ onOpenSettings }: { onOpenSettings: () => void }
     const files: Hit[] = tree
       .filter((e) => e.kind === "File" && !isHidden(e.path) && e.path.toLowerCase().includes(ql))
       .slice(0, 6)
-      .map((e) => ({ key: "f" + e.path, icon: FileText, title: basename(e.path), sub: dirname(e.path), run: () => { if (isMarkdown(e.path)) void openFile(e.path); else void ops.revealOnDisk(e.path); } }));
+      .map((e) => ({ key: "f" + e.path, icon: FileText, title: basename(e.path), sub: dirname(e.path), run: () => { if (isCanvasFile(e.path)) void openFile(e.path); else void ops.revealOnDisk(e.path); } }));
     const commits: Hit[] = log
       .filter((c) => c.message.toLowerCase().includes(ql) || c.short_id.startsWith(ql))
       .slice(0, 4)

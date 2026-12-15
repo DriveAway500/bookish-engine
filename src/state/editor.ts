@@ -7,7 +7,7 @@ import { useNoticesStore } from "./notices";
 import { useStructureStore } from "./structure";
 import { useBookStore } from "./book";
 import { onBeforeProjectClose, onProjectClosed } from "./lifecycle";
-import { basename, pathMatches } from "@/lib/paths";
+import { basename, isImage, pathMatches } from "@/lib/paths";
 import { arrayMove } from "@/lib/utils";
 import { toast } from "sonner";
 
@@ -90,7 +90,9 @@ export const useEditorStore = create<EditorState>()(
           const id = tabIdOf(kind, path);
           const choice = ++latestChoice;
           if (!get().tabs.some((tab) => tab.id === id)) {
-            let content = opts.content;
+            // Images are binary: the viewer loads them as assets, so there is no text to read or save.
+            const image = isImage(path);
+            let content = opts.content ?? (image ? "" : undefined);
             let backendReadOnly = false;
             try {
               if (content === undefined) {
@@ -106,7 +108,7 @@ export const useEditorStore = create<EditorState>()(
               throw error;
             }
 
-            const readOnly = Boolean(opts.readOnly || kind === "parallel" || backendReadOnly);
+            const readOnly = Boolean(opts.readOnly || kind === "parallel" || backendReadOnly || image);
             if (backendReadOnly && kind === "current") {
               toast.warning("This file is read-only", { description: "It is binary, too large, or not valid UTF-8." });
             }
@@ -263,6 +265,7 @@ export const useEditorStore = create<EditorState>()(
         flushAll: async () => { await Promise.all(get().tabs.map((tab) => get().flush(tab.id))); },
 
         reloadFromDisk: async (path) => {
+          if (isImage(path)) return; // the asset cache reloads changed images
           const snapshot = await fileApi.snapshot(path);
           const id = tabIdOf("current", path);
           if (!get().tabs.some((tab) => tab.id === id)) return;

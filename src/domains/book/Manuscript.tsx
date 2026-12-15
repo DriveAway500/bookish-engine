@@ -98,7 +98,7 @@ export function Manuscript({ selectedOccurrence, scrollRequest, onSelectOccurren
             && useBookStore.getState().readingOrder[occurrence] === path
           ) {
             onSelectOccurrence(occurrence);
-            if (!isImage(path)) void openFile(path);
+            void openFile(path);
           }
         }}
       >

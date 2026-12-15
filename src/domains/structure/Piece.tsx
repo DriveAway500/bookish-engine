@@ -82,6 +82,7 @@ export function Piece({ path, isDirectory, layout, zoom, selected, excerpt, colo
   const ignoreLabel = `${ignored ? "Restore" : "Ignore"} ${isDirectory ? "directory" : "item"}`;
   const actions = [
     ...(isDirectory ? [{ label: "Open directory canvas", run: () => onOpenDirectory(path) }] : image ? [
+      { label: "Open in editor", run: () => void openFile(path) },
       { label: "Open in external viewer", run: () => void ops.openInExternalEditor(path) },
     ] : [
       { label: "Open in editor", run: () => void openFile(path) },

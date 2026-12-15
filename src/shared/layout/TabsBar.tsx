@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { FileText, GitBranch, MoreHorizontal, Pin, Plus, X } from "lucide-react";
+import { FileText, GitBranch, Image as ImageIcon, MoreHorizontal, Pin, Plus, X } from "lucide-react";
+import { isImage } from "@/lib/paths";
 import { useEditorStore, type Tab } from "@/state";
 import { useFileOps, useOpenFile, useUnversioned } from "@/hooks";
 import { ContextContent, ContextItem, ContextMenu, ContextSeparator, ContextTrigger, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/shared/ui/menu";
@@ -91,7 +92,7 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
           aria-selected={active}
           onClick={() => st().activate(tab.id)}
         >
-          {tab.kind === "parallel" ? <GitBranch size={14} className="shrink-0 text-amber" /> : <FileText size={14} className="shrink-0" />}
+          {tab.kind === "parallel" ? <GitBranch size={14} className="shrink-0 text-amber" /> : isImage(tab.path) ? <ImageIcon size={14} className="shrink-0" /> : <FileText size={14} className="shrink-0" />}
           <span className="truncate">{tab.label}</span>
           {tab.pinned && <Pin size={11} className="shrink-0 text-faint" />}
           <span className="ml-auto flex shrink-0 items-center gap-1">
