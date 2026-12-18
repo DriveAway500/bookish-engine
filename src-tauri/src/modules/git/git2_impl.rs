@@ -14,6 +14,7 @@ use super::backend::{
     Author, BlameLine, CommitId, CommitInfo, CredentialsProvider, DiffResult, GitAuth, GitBackend,
     GitRemote, GitRemoteConfig, GitStatus, LineRange, PullReport, PushReport,
 };
+use super::compare::{self, CompareRequest, Comparison, FileComparison, GitRefs, ResolvedRef};
 use super::diff::diff_trees;
 use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::paths::ProjectPath;
@@ -563,6 +564,30 @@ impl GitBackend for Git2Backend {
         };
         let (a, b) = (tree_of(from)?, tree_of(to)?);
         diff_trees(&repo, &a, &b)
+    }
+
+    fn refs(&self) -> MosaicResult<GitRefs> {
+        compare::refs(&self.repo("refs")?)
+    }
+
+    fn resolve_ref(&self, spec: &str) -> MosaicResult<ResolvedRef> {
+        compare::resolve_ref(&self.repo("resolve_ref")?, spec)
+    }
+
+    fn compare(&self, request: &CompareRequest) -> MosaicResult<Comparison> {
+        compare::compare(&self.repo("compare")?, request)
+    }
+
+    fn compare_file(
+        &self,
+        request: &CompareRequest,
+        path: &ProjectPath,
+    ) -> MosaicResult<FileComparison> {
+        compare::compare_file(
+            &self.repo("compare_file")?,
+            request,
+            &path.to_string_lossy(),
+        )
     }
 
     fn file_history(&self, path: &ProjectPath) -> MosaicResult<Vec<CommitInfo>> {

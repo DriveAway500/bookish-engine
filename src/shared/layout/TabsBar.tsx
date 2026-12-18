@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { DndContext, PointerSensor, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
 import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
-import { FileText, GitBranch, Image as ImageIcon, MoreHorizontal, Pin, Plus, X } from "lucide-react";
+import { FileText, GitBranch, GitCommitHorizontal, GitCompare, Image as ImageIcon, MoreHorizontal, Pin, Plus, X } from "lucide-react";
 import { isImage } from "@/lib/paths";
 import { useEditorStore, type Tab } from "@/state";
 import { useFileOps, useOpenFile, useUnversioned } from "@/hooks";
@@ -64,6 +64,8 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
   const unversioned = useUnversioned().has(tab.path) && tab.kind === "current";
   const ops = useFileOps();
   const st = useEditorStore.getState;
+  // Git tabs have a synthetic path; a diff points at its file, a commit at nothing.
+  const revealPath = tab.kind === "diff" ? tab.git?.path ?? null : tab.kind === "commit" ? null : tab.currentPath ?? tab.path;
   const autosavePending = save === "pending" || save === "saving";
 
   const actions: { label: string; run: () => void; danger?: boolean; sep?: boolean }[] = [
@@ -71,8 +73,10 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
     { label: "Close others", run: () => void st().closeOthers(tab.id) },
     { label: "Close all", run: () => void st().closeAll() },
     { label: tab.pinned ? "Unpin" : "Pin", run: () => st().togglePin(tab.id), sep: true },
-    { label: "Reveal in folder tree", run: () => void ops.revealOnCanvas(tab.path) },
-    { label: "Reveal on canvas", run: () => void ops.revealOnCanvas(tab.currentPath ?? tab.path) },
+    ...(revealPath ? [
+      { label: "Reveal in folder tree", run: () => void ops.revealOnCanvas(revealPath) },
+      { label: "Reveal on canvas", run: () => void ops.revealOnCanvas(revealPath) },
+    ] : []),
   ];
 
   return (
@@ -92,7 +96,7 @@ function TabItem({ tab, active }: { tab: Tab; active: boolean }) {
           aria-selected={active}
           onClick={() => st().activate(tab.id)}
         >
-          {tab.kind === "parallel" ? <GitBranch size={14} className="shrink-0 text-amber" /> : isImage(tab.path) ? <ImageIcon size={14} className="shrink-0" /> : <FileText size={14} className="shrink-0" />}
+          {tab.kind === "parallel" ? <GitBranch size={14} className="shrink-0 text-amber" /> : tab.kind === "diff" ? <GitCompare size={14} className="shrink-0 text-info" /> : tab.kind === "commit" ? <GitCommitHorizontal size={14} className="shrink-0 text-info" /> : isImage(tab.path) ? <ImageIcon size={14} className="shrink-0" /> : <FileText size={14} className="shrink-0" />}
           <span className="truncate">{tab.label}</span>
           {tab.pinned && <Pin size={11} className="shrink-0 text-faint" />}
           <span className="ml-auto flex shrink-0 items-center gap-1">

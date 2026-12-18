@@ -11,7 +11,7 @@ import { ConflictModal } from "@/shared/layout/ConflictModal";
 import { EditorPanel } from "@/shared/editor/EditorPanel";
 import { SettingsWindow } from "@/shared/settings-window/SettingsWindow";
 import { StructureDomain } from "@/domains/structure/StructureDomain";
-import { VersionsDomain } from "@/domains/versions/VersionsDomain";
+import { GitTreeDomain } from "@/domains/gittree/GitTreeDomain";
 import { BookDomain } from "@/domains/book/BookDomain";
 
 const MIN_EDITOR_PX = 300;
@@ -84,7 +84,7 @@ export function AppLayout() {
   }, []);
 
   const pct = (px: number) => (width ? Math.min(75, Math.max(15, (px / width) * 100)) : 30);
-  const DomainView = { structure: StructureDomain, versions: VersionsDomain, book: BookDomain }[domain];
+  const DomainView = { structure: StructureDomain, versions: GitTreeDomain, book: BookDomain }[domain];
 
   return (
     <div className="flex h-full min-h-0 flex-col">

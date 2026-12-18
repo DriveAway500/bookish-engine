@@ -158,3 +158,32 @@ watcher behavior is written to be portable but only Linux ran); remote git over 
   residual-graph optimality tests in `linearize/tests.rs`.
 - No arrow is sacrificed. The only `overridden` edges are cycle edges (`cycle_resolution`); `dominance_conflict` no
   longer exists. `Branch`/`Merge` warnings are declared but not emitted (a split or merge is normal now).
+
+## Git Tree: comparison contract
+
+The Git page compares two snapshots instead of walking commits. New commands (`git/compare.rs`):
+
+| Command | Purpose |
+|---|---|
+| `git_refs` | HEAD (`unborn`, `detached`), branches, remote branches and tags for the reference selectors |
+| `git_resolve_ref(spec)` | Validates one reference; also accepts the tokens `@empty`, `@index`, `@workdir` |
+| `git_compare(request)` | Every changed path between `base` and `target`, plus the target snapshot so unchanged paths can be drawn |
+| `git_compare_file(request, path)` | One file of that comparison with its patch text (binary content gets a note, not a patch) |
+
+* `merge_base: true` is `A...B` (from the merge base); otherwise `A..B`. When a side is the index or the working
+  tree, HEAD stands in for it when the merge base is computed.
+* One primary status per path (`added`, `modified`, `deleted`, `renamed`, `type_changed`, `untracked`,
+  `conflicted`, `ignored`). `no_net_change` marks a path that was staged and then reverted: libgit2 blends
+  tree→index→workdir and reports it as modified with identical content on both ends, so `compare` filters those
+  out of the net diff and re-adds them from the staged/unstaged areas.
+* `staged` / `unstaged` are filled only when the base is HEAD (or the empty tree of a repository without
+  commits) and the target is the index or the working tree, or for index → working tree. They are `null`
+  otherwise, so the UI can hide them.
+* `similarity` is **approximate**: `git2` does not expose the score libgit2 used for rename detection, so it is
+  recomputed from shared lines (weighted by length).
+* `fingerprint` changes with the content of either side (the working-tree side is hashed from disk); the
+  "viewed" marks of the UI are keyed on it.
+* A file replaced by a directory (or the reverse) is *not* a type change: Git reports a deletion plus additions,
+  and the UI groups them.
+* `compare.rs` reads link targets and hashes working-tree files, so it joins `git2_impl.rs` in the
+  `tests/architecture.rs` list of modules allowed to touch the disk directly.

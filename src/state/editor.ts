@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { devtools } from "zustand/middleware";
 import { fileApi } from "@/backend";
+import type { CompareRequest } from "@/backend/types";
 import type { ExternalKind, SaveFailureKind } from "./types";
 import { useUiConfigStore } from "./uiConfig";
 import { useNoticesStore } from "./notices";
@@ -15,7 +16,8 @@ export type SaveState = "clean" | "pending" | "saving" | "error";
 export interface Tab {
   id: string;
   path: string;
-  kind: "current" | "parallel";
+  /** `diff` and `commit` tabs show Git data: they have no file buffer and are never saved. */
+  kind: "current" | "parallel" | "diff" | "commit";
   label: string;
   readOnly: boolean;
   pinned?: boolean;
@@ -23,6 +25,16 @@ export interface Tab {
   hash?: string;
   /** For parallel tabs: the path of the same file in the present project. */
   currentPath?: string;
+  /** What a `diff` or `commit` tab shows. */
+  git?: GitTabPayload;
+}
+export interface GitTabPayload {
+  /** Repository path of the compared file (diff tabs). */
+  path?: string;
+  /** The comparison the diff belongs to (diff tabs). */
+  request?: CompareRequest;
+  /** The commit (commit tabs). */
+  commitId?: string;
 }
 export interface OpenOptions {
   kind?: Tab["kind"];
@@ -49,6 +61,10 @@ interface EditorState {
   savedContent: Record<string, string>;
   saveState: Record<string, SaveState>;
   open: (path: string, opts?: OpenOptions) => Promise<string>;
+  /** Opens (or refocuses) the diff of one file of a comparison. */
+  openGitDiff: (opts: { path: string; request: CompareRequest; label?: string }) => string;
+  /** Opens (or refocuses) the details of a commit. */
+  openGitCommit: (commitId: string, label: string) => string;
   close: (tabId: string) => Promise<void>;
   closeOthers: (tabId: string) => Promise<void>;
   closeAll: () => Promise<void>;
@@ -130,6 +146,41 @@ export const useEditorStore = create<EditorState>()(
             }));
           }
           if (choice === latestChoice || get().activeTabId === null) set({ activeTabId: id });
+          useUiConfigStore.getState().setEditorVisible(true);
+          return id;
+        },
+
+        openGitDiff: ({ path, request, label }) => {
+          const id = tabIdOf("diff", path);
+          const git: GitTabPayload = { path, request };
+          const text = label ?? `${basename(path)} · diff`;
+          latestChoice += 1;
+          set((s) => ({
+            tabs: s.tabs.some((tab) => tab.id === id)
+              // Already open: refocus it and point it at the comparison that is current now.
+              ? s.tabs.map((tab) => tab.id === id ? { ...tab, label: text, git } : tab)
+              : [...s.tabs, { id, path: `@git/diff/${path}`, kind: "diff", label: text, readOnly: true, git }],
+            buffers: { ...s.buffers, [id]: "" },
+            savedContent: { ...s.savedContent, [id]: "" },
+            saveState: { ...s.saveState, [id]: "clean" },
+            activeTabId: id,
+          }));
+          useUiConfigStore.getState().setEditorVisible(true);
+          return id;
+        },
+
+        openGitCommit: (commitId, label) => {
+          const id = tabIdOf("commit", commitId);
+          latestChoice += 1;
+          set((s) => ({
+            tabs: s.tabs.some((tab) => tab.id === id)
+              ? s.tabs
+              : [...s.tabs, { id, path: `@git/commit/${commitId}`, kind: "commit", label, readOnly: true, git: { commitId } }],
+            buffers: { ...s.buffers, [id]: "" },
+            savedContent: { ...s.savedContent, [id]: "" },
+            saveState: { ...s.saveState, [id]: "clean" },
+            activeTabId: id,
+          }));
           useUiConfigStore.getState().setEditorVisible(true);
           return id;
         },

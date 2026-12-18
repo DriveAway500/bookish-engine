@@ -7,7 +7,7 @@ import { cn } from "@/lib/utils";
 
 const ITEMS: { id: Domain; label: string; icon: LucideIcon }[] = [
   { id: "structure", label: "Structure", icon: LayoutGrid },
-  { id: "versions", label: "Versions", icon: GitBranch },
+  { id: "versions", label: "Git", icon: GitBranch },
   { id: "book", label: "Preview", icon: BookOpen },
 ];
 
@@ -17,7 +17,7 @@ const SHORTCUTS: [string, string][] = [
   ["Close tab", "Middle-click"],
   ["Create piece on canvas", "Double-click"],
   ["Multi-select pieces", "⌘ / Ctrl + click"],
-  ["Compare two versions", "⌘ / Ctrl + click"],
+  ["Search the Git tree", "⌘ / Ctrl + F"],
   ["Zoom canvas", "Ctrl + wheel"],
 ];
 

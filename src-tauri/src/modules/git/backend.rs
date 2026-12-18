@@ -3,6 +3,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::compare::{CompareRequest, Comparison, FileComparison, GitRefs, ResolvedRef};
 use crate::modules::canvas::CanvasDiff;
 use crate::modules::error::MosaicResult;
 use crate::modules::paths::ProjectPath;
@@ -208,6 +209,18 @@ pub trait GitBackend: Send + Sync {
     fn log(&self, limit: usize, offset: usize) -> MosaicResult<Vec<CommitInfo>>;
     /// Diff between two commits.
     fn diff(&self, from: &CommitId, to: &CommitId) -> MosaicResult<DiffResult>;
+    /// Branches, tags and the state of HEAD.
+    fn refs(&self) -> MosaicResult<GitRefs>;
+    /// Resolves a revision or one of the `@empty`, `@index`, `@workdir` tokens.
+    fn resolve_ref(&self, spec: &str) -> MosaicResult<ResolvedRef>;
+    /// Every change between two snapshots (commit, empty tree, index, working tree).
+    fn compare(&self, request: &CompareRequest) -> MosaicResult<Comparison>;
+    /// One file of such a comparison, with its patch text.
+    fn compare_file(
+        &self,
+        request: &CompareRequest,
+        path: &ProjectPath,
+    ) -> MosaicResult<FileComparison>;
     /// Commits that touched `path`.
     fn file_history(&self, path: &ProjectPath) -> MosaicResult<Vec<CommitInfo>>;
     /// Content of `path` as stored in `commit` (read-only; no checkout).

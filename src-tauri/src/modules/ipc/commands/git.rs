@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use super::{current, AppState, CmdResult};
 use crate::modules::error::MosaicError;
 use crate::modules::git::{
-    Author, BlameLine, CommitId, CommitInfo, DiffResult, GitAuth, GitStatus, LineRange, PullReport,
-    PushReport,
+    Author, BlameLine, CommitId, CommitInfo, CompareRequest, Comparison, DiffResult,
+    FileComparison, GitAuth, GitRefs, GitStatus, LineRange, PullReport, PushReport, ResolvedRef,
 };
 use crate::modules::ipc::dto::file_arg;
 
@@ -45,6 +45,37 @@ pub async fn git_diff(state: AppState<'_>, from: String, to: String) -> CmdResul
     current(&state)
         .await?
         .diff(&CommitId(from), &CommitId(to))
+        .await
+}
+
+/// Branches, tags and the state of HEAD.
+#[tauri::command]
+pub async fn git_refs(state: AppState<'_>) -> CmdResult<GitRefs> {
+    current(&state).await?.git_refs().await
+}
+
+/// Resolves a revision or one of the `@empty`, `@index`, `@workdir` tokens.
+#[tauri::command]
+pub async fn git_resolve_ref(state: AppState<'_>, spec: String) -> CmdResult<ResolvedRef> {
+    current(&state).await?.resolve_ref(&spec).await
+}
+
+/// Changes between two snapshots: commits, the empty tree, the index or the working tree.
+#[tauri::command]
+pub async fn git_compare(state: AppState<'_>, request: CompareRequest) -> CmdResult<Comparison> {
+    current(&state).await?.compare(&request).await
+}
+
+/// One file of a comparison, with its patch text.
+#[tauri::command]
+pub async fn git_compare_file(
+    state: AppState<'_>,
+    request: CompareRequest,
+    path: String,
+) -> CmdResult<FileComparison> {
+    current(&state)
+        .await?
+        .compare_file(&request, &file_arg(&path)?)
         .await
 }
 

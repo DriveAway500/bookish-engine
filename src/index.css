@@ -11,6 +11,9 @@
   --accent: #536f5a; --accent-fg: #ffffff; --amber: #cf9f5e; --blue: #6e92c7;
   --card: #fcfbf8; --canvas: #f4f3ec; --danger: #b4533f;
   --del-bg: #f3e4dc; --del-fg: #8a4b3a; --add-bg: #e4ecde; --add-fg: #3e6b4a;
+  /* Status roles (Git Tree). Text on tinted chips is mixed with --fg, which keeps AA contrast. */
+  --success: #2f6b43; --warning: #8a5a12; --info: #3b62a0;
+  --edge: #8a9186; --minimap-block: #b9beb1; --minimap-viewport: #536f5a;
   color-scheme: light;
 }
 .dark {
@@ -19,6 +22,8 @@
   --accent: #86a78f; --accent-fg: #14201a; --amber: #d4a560; --blue: #7fa0d4;
   --card: #1d211e; --canvas: #161917; --danger: #e08a76;
   --del-bg: #3a2723; --del-fg: #e3a99a; --add-bg: #22301f; --add-fg: #9cc7a6;
+  --success: #8fc79f; --warning: #dcaa62; --info: #8fb0e4;
+  --edge: #6c746d; --minimap-block: #3b433d; --minimap-viewport: #86a78f;
   color-scheme: dark;
 }
 
@@ -32,6 +37,19 @@ button { font: inherit; }
   background-color: var(--canvas);
   background-image: radial-gradient(circle, var(--border) 1px, transparent 1.2px);
 }
+/* Status tones: set --tone, then use the chip / bar helpers. Everything derives from theme tokens. */
+.tone-success { --tone: var(--success); }
+.tone-warning { --tone: var(--warning); }
+.tone-danger { --tone: var(--danger); }
+.tone-info { --tone: var(--info); }
+.tone-muted { --tone: var(--muted); }
+.tone-chip {
+  color: color-mix(in srgb, var(--tone) 72%, var(--fg));
+  background: color-mix(in srgb, var(--tone) 14%, var(--card));
+  border: 1px solid color-mix(in srgb, var(--tone) 45%, var(--border));
+}
+.tone-bar { background: var(--tone); }
+.tone-text { color: color-mix(in srgb, var(--tone) 72%, var(--fg)); }
 .resize-handle { @apply relative w-px bg-border transition-colors; }
 .resize-handle::after { content: ""; position: absolute; inset: 0 -3px; }
 .resize-handle[data-resize-handle-state="hover"], .resize-handle[data-resize-handle-state="drag"] { @apply bg-accent; }

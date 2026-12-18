@@ -5,11 +5,15 @@ import type {
   CanvasMeta,
   CommitInfo,
   CommitIdValue,
+  CompareRequest,
+  Comparison,
   DiffResult,
   DirEntryDto,
   DirtySummary,
   ExportOptions,
   ExportReport,
+  FileComparison,
+  GitRefs,
   GitStatus,
   GitRemoteConfig,
   LineRange,
@@ -20,6 +24,7 @@ import type {
   ProjectPath,
   RecentProject,
   ReadingOrderReport,
+  ResolvedRef,
   PullReport,
   PushReport,
 } from "./types";
@@ -165,6 +170,26 @@ export const gitApi = {
 
   diff(from: CommitIdValue, to: CommitIdValue): Promise<DiffResult> {
     return invokeBackend("git_diff", { from, to });
+  },
+
+  /** Branches, tags and the state of HEAD. */
+  refs(): Promise<GitRefs> {
+    return invokeBackend("git_refs");
+  },
+
+  /** Validates one reference (a revision or a REF_* token). Rejects when it does not exist. */
+  resolveRef(spec: string): Promise<ResolvedRef> {
+    return invokeBackend("git_resolve_ref", { spec });
+  },
+
+  /** Every change between two snapshots: commits, the empty tree, the index or the working tree. */
+  compare(request: CompareRequest): Promise<Comparison> {
+    return invokeBackend("git_compare", { request });
+  },
+
+  /** One file of a comparison, with its patch text. */
+  compareFile(request: CompareRequest, path: ProjectPath): Promise<FileComparison> {
+    return invokeBackend("git_compare_file", { request, path });
   },
 
   fileHistory(path: ProjectPath): Promise<CommitInfo[]> {

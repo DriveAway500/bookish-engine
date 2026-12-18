@@ -140,7 +140,9 @@ fn tauri_is_only_used_by_ipc() {
 
 #[test]
 fn only_fs_touches_std_fs_with_documented_exceptions() {
-    let exceptions = ["git/git2_impl.rs", "project/recent.rs"];
+    // The Git layer works on the working tree itself: `compare.rs` reads link targets and hashes
+    // files that have no object yet, exactly like `git2_impl.rs` does for `.git/info/exclude`.
+    let exceptions = ["git/git2_impl.rs", "git/compare.rs", "project/recent.rs"];
     let mut files = Vec::new();
     rust_files(&modules_dir(), &mut files);
     let mut hits = Vec::new();

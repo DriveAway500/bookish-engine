@@ -11,8 +11,9 @@ use mosaicplus_lib::modules::export::{
     EdgeResolution, EdgeResolutionStatus, ExportReport, ExportWarning, ReadingOrderReport,
 };
 use mosaicplus_lib::modules::git::{
-    Author, BlameLine, CommitId, CommitInfo, DiffResult, FileDiff, GitRemote, GitRemoteConfig,
-    GitStatus, PullReport, PushReport,
+    Author, BlameLine, ChangeStatus, CommitId, CommitInfo, CompareRequest, DiffResult, FileDiff,
+    Git2Backend, GitBackend, GitRemote, GitRemoteConfig, GitStatus, ObjectKind, PullReport,
+    PushReport, RefKind,
 };
 use mosaicplus_lib::modules::paths::{EntryKind, ProjectPath};
 use mosaicplus_lib::modules::persist::PersistErrorKind;
@@ -220,6 +221,82 @@ fn git_shapes() {
         serde_json::to_value(commit()).expect("v")["id"].is_string(),
         "CommitId is a plain string"
     );
+}
+
+#[test]
+fn git_compare_shapes() {
+    let dir = tempfile::tempdir().expect("tmp");
+    let git = Git2Backend::new();
+    git.open_or_init(dir.path()).expect("init");
+    std::fs::write(dir.path().join("a.md"), "one\n").expect("a");
+    git.commit("one", &author()).expect("commit");
+    std::fs::write(dir.path().join("a.md"), "two\n").expect("a2");
+    std::fs::write(dir.path().join("b.md"), "new\n").expect("b");
+
+    // The TS request, with every field, must deserialize.
+    let json =
+        r#"{"base": "HEAD", "target": "@workdir", "merge_base": false, "include_ignored": false}"#;
+    let request: CompareRequest = serde_json::from_str(json).expect("ts payload");
+    let (req, opt) = interface("CompareRequest");
+    for k in req.iter().chain(opt.iter()) {
+        assert!(
+            json.contains(&format!("\"{k}\"")),
+            "payload misses TS field {k}"
+        );
+    }
+
+    let c = git.compare(&request).expect("compare");
+    assert_shape("Comparison", &c);
+    assert_shape("ResolvedRef", &c.base);
+    assert_shape("ResolvedRef", &c.target);
+    assert_shape("TreeChange", &c.entries[0]);
+    assert_shape("CompareSummary", &c.summary);
+    assert!(!c.snapshot.is_empty());
+    assert_shape("SnapshotEntry", &c.snapshot[0]);
+    let f = git.compare_file(&request, &p("a.md")).expect("file");
+    assert_shape("FileComparison", &f);
+    let refs = git.refs().expect("refs");
+    assert_shape("GitRefs", &refs);
+    assert_shape("HeadInfo", &refs.head);
+    assert_shape("RefInfo", &refs.branches[0]);
+
+    let statuses = union("ChangeStatus");
+    for s in [
+        ChangeStatus::Added,
+        ChangeStatus::Modified,
+        ChangeStatus::Deleted,
+        ChangeStatus::Renamed,
+        ChangeStatus::TypeChanged,
+        ChangeStatus::Untracked,
+        ChangeStatus::Conflicted,
+        ChangeStatus::Ignored,
+        ChangeStatus::NoNetChange,
+    ] {
+        assert!(statuses.contains(&as_str(&s)), "{s:?}");
+    }
+    let kinds = union("ObjectKind");
+    for k in [ObjectKind::File, ObjectKind::Symlink, ObjectKind::Submodule] {
+        assert!(kinds.contains(&as_str(&k)), "{k:?}");
+    }
+    let refs_kinds = union("RefKind");
+    for k in [
+        RefKind::Commit,
+        RefKind::EmptyTree,
+        RefKind::Index,
+        RefKind::WorkingTree,
+    ] {
+        assert!(refs_kinds.contains(&as_str(&k)), "{k:?}");
+    }
+    for (name, token) in [
+        ("REF_EMPTY_TREE", "@empty"),
+        ("REF_INDEX", "@index"),
+        ("REF_WORKING_TREE", "@workdir"),
+    ] {
+        assert!(
+            TYPES_TS.contains(&format!("export const {name} = \"{token}\"")),
+            "{name} drifted from the backend token"
+        );
+    }
 }
 
 #[test]

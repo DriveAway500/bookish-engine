@@ -129,6 +129,128 @@ export interface DiffResult {
   files: FileDiff[];
 }
 
+/** Reference tokens understood by the compare commands (anything else is a Git revision). */
+export const REF_EMPTY_TREE = "@empty";
+export const REF_INDEX = "@index";
+export const REF_WORKING_TREE = "@workdir";
+
+export type ChangeStatus = "added" | "modified" | "deleted" | "renamed" | "type_changed" | "untracked" | "conflicted" | "ignored" | "no_net_change";
+export type ObjectKind = "file" | "symlink" | "submodule";
+export type RefKind = "commit" | "empty_tree" | "index" | "working_tree";
+
+export interface CompareRequest {
+  /** A revision, or REF_EMPTY_TREE / REF_INDEX / REF_WORKING_TREE. */
+  base: string;
+  target: string;
+  /** `base...target`: compare from the merge base instead of directly. */
+  merge_base: boolean;
+  include_ignored: boolean;
+}
+
+export interface ResolvedRef {
+  spec: string;
+  kind: RefKind;
+  id: string | null;
+  short_id: string | null;
+  summary: string | null;
+  timestamp: number | null;
+  parents: string[];
+}
+
+export interface TreeChange {
+  path: ProjectPath;
+  old_path: ProjectPath | null;
+  status: ChangeStatus;
+  /** Approximate rename similarity, in percent. */
+  similarity: number | null;
+  /** HEAD to index; null when staged/unstaged do not apply to the comparison. */
+  staged: ChangeStatus | null;
+  /** Index to working tree. */
+  unstaged: ChangeStatus | null;
+  old_kind: ObjectKind | null;
+  new_kind: ObjectKind | null;
+  binary: boolean;
+  mode_changed: boolean;
+  old_mode: number | null;
+  new_mode: number | null;
+  additions: number | null;
+  deletions: number | null;
+  old_id: string | null;
+  new_id: string | null;
+  old_size: number | null;
+  new_size: number | null;
+  old_target: string | null;
+  new_target: string | null;
+  /** Changes whenever the content of either side changes. */
+  fingerprint: string;
+}
+
+export interface SnapshotEntry {
+  path: ProjectPath;
+  kind: ObjectKind;
+}
+
+export interface CompareSummary {
+  files: number;
+  additions: number;
+  deletions: number;
+  added: number;
+  modified: number;
+  deleted: number;
+  renamed: number;
+  type_changed: number;
+  untracked: number;
+  conflicted: number;
+  ignored: number;
+  no_net_change: number;
+}
+
+export interface Comparison {
+  base: ResolvedRef;
+  target: ResolvedRef;
+  /** The base actually used: the merge base when one was requested. */
+  effective_base: ResolvedRef;
+  used_merge_base: boolean;
+  staged_applicable: boolean;
+  entries: TreeChange[];
+  /** Paths of the target snapshot, changed ones included. */
+  snapshot: SnapshotEntry[];
+  summary: CompareSummary;
+}
+
+export interface FileComparison {
+  change: TreeChange;
+  textual: string;
+  canvas: CanvasDiff | null;
+  base: ResolvedRef;
+  target: ResolvedRef;
+}
+
+export interface RefInfo {
+  name: string;
+  /** Full reference name, usable as a revision. */
+  spec: string;
+  id: string;
+  short_id: string;
+  summary: string;
+  timestamp: number;
+}
+
+export interface HeadInfo {
+  branch: string | null;
+  detached: boolean;
+  /** The repository has no commits yet. */
+  unborn: boolean;
+  id: string | null;
+}
+
+export interface GitRefs {
+  head: HeadInfo;
+  branches: RefInfo[];
+  remote_branches: RefInfo[];
+  tags: RefInfo[];
+}
+
 export interface BlameLine {
   line_number: number;
   commit: CommitIdValue;

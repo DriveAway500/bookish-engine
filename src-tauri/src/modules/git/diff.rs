@@ -18,7 +18,7 @@ fn blob_bytes(repo: &Repository, tree: &Tree<'_>, path: &Path) -> Option<Vec<u8>
 }
 
 /// Canvas diff for a metadata file; `None` if either side fails to parse.
-fn canvas_diff(
+pub(super) fn canvas_diff(
     repo: &Repository,
     from: &Tree<'_>,
     to: &Tree<'_>,

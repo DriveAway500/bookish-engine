@@ -20,8 +20,9 @@ use crate::modules::error::{MosaicError, MosaicResult};
 use crate::modules::export::{self, ExportFormat, ExportOptions, ExportReport};
 use crate::modules::fs::{self, FsEvent, ScanOptions, WatcherHandle};
 use crate::modules::git::{
-    Author, BlameLine, CommitId, CommitInfo, DiffResult, GitAuth, GitBackend, GitStatus, LineRange,
-    PullReport, PushReport, StatusCache,
+    Author, BlameLine, CommitId, CommitInfo, CompareRequest, Comparison, DiffResult,
+    FileComparison, GitAuth, GitBackend, GitRefs, GitStatus, LineRange, PullReport, PushReport,
+    ResolvedRef, StatusCache,
 };
 use crate::modules::paths::{DirEntry, EntryKind, ProjectPath};
 use crate::modules::persist::{PersistCallback, PersistError, PersistOptions, PersistWorker};
@@ -325,6 +326,34 @@ impl Project {
     pub async fn diff(&self, from: &CommitId, to: &CommitId) -> MosaicResult<DiffResult> {
         let (g, a, b) = (self.git.clone(), from.clone(), to.clone());
         blocking(move || g.diff(&a, &b)).await
+    }
+
+    /// Branches, tags and HEAD.
+    pub async fn git_refs(&self) -> MosaicResult<GitRefs> {
+        let g = self.git.clone();
+        blocking(move || g.refs()).await
+    }
+
+    /// Resolves one reference.
+    pub async fn resolve_ref(&self, spec: &str) -> MosaicResult<ResolvedRef> {
+        let (g, s) = (self.git.clone(), spec.to_string());
+        blocking(move || g.resolve_ref(&s)).await
+    }
+
+    /// Changes between two snapshots of the repository.
+    pub async fn compare(&self, request: &CompareRequest) -> MosaicResult<Comparison> {
+        let (g, r) = (self.git.clone(), request.clone());
+        blocking(move || g.compare(&r)).await
+    }
+
+    /// One file of such a comparison with its patch.
+    pub async fn compare_file(
+        &self,
+        request: &CompareRequest,
+        path: &ProjectPath,
+    ) -> MosaicResult<FileComparison> {
+        let (g, r, p) = (self.git.clone(), request.clone(), path.clone());
+        blocking(move || g.compare_file(&r, &p)).await
     }
 
     /// Commits that touched `path`.
