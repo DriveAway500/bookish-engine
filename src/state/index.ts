@@ -6,7 +6,7 @@ export type { Excerpt, CanvasTool } from "./structure";
 export { useVersionsStore, selectVisibleLog } from "./versions";
 export { useGitTreeStore, isViewed, keyOf } from "./gitTree";
 export type { ViewMode, RefSide, RefCheck } from "./gitTree";
-export type { CommitStats, DiffMode } from "./versions";
+export type { CommitStats } from "./versions";
 export { useBookStore, BOOK_FILE } from "./book";
 export type { BookDoc, ExportFormat } from "./book";
 export { useUiConfigStore } from "./uiConfig";

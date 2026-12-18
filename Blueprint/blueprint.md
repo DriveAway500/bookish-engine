@@ -553,8 +553,8 @@ src/
 │
 └─ domains/                  L3 — feature components
    ├─ structure/ StructureDomain, FolderTree, Canvas, Piece, Connection, CanvasNavigator, CanvasToolbar, geometry
-   ├─ versions/  VersionsDomain, CommitTree, CommitNode, CommitDetail, DiffView,
-   │             CreateVersionModal, VersionsActionBar
+  ├─ gittree/   GitTreeDomain, CanvasArea, ControlPanel, TreeCanvas, TreeNodeCard, ...
+  ├─ versions/  CommitDetail, DiffView, CreateVersionModal, useConfirmedRestore, fileVisibility
    └─ book/      BookDomain, BookActionBar, ReadingOrder, Manuscript, ExportModal
 ```
 
@@ -781,7 +781,7 @@ canvas is edited. The same applies to a folder (or the project root) that has no
 
 ### 7.4 `versionsStore` (`state/versions.ts`)
 
-**State:** `log`, `hasMore`, `page`, `selectedId`, `compareId`, `diff`, `isRoot`, `diffMode` (`"commit" | "current"`), `stats[commitId]`, `filters` (`{ query, path }`), `fileTouchIds`, `unpushed`, `createOpen`, loading flags (`loadingLog`, `loadingMore`, `loadingDiff`), `busy` (`push`, `pull`, `commit`).
+**State:** `log`, `hasMore`, `page`, `selectedId`, `diff`, `isRoot`, `stats[commitId]`, `filters` (`{ query, path }`), `fileTouchIds`, `createOpen`, loading flags (`loadingLog`, `loadingMore`, `loadingDiff`), `busy` (`push`, `pull`, `commit`).
 
 **Actions**
 
@@ -789,8 +789,6 @@ canvas is edited. The same applies to a folder (or the project root) that has no
 |---|---|
 |`loadLog({ reset })` / `loadMore()`|Pages of 50 via `gitApi.log`; with a path filter it uses `gitApi.fileHistory` (not paginated). Auto-selects HEAD if nothing is selected and prefetches stats for the first 12 commits|
 |`selectCommit(id)`|Loads the diff (see below)|
-|`setCompare(id)`|Compare two commits (older → newer)|
-|`setDiffMode(mode)`|`"commit"`: parent → selected. `"current"`: selected → HEAD|
 |`setFilters(patch)`|Changing `path` reloads the log; `query` is applied client-side by `selectVisibleLog`|
 |`loadFileHistory(path)`|Fills `fileTouchIds` (accent dot on nodes that touched the open file)|
 |`createCommit(message, author)`|Commit, toast, reload the log, select the new commit, `unpushed += 1`|
@@ -799,7 +797,7 @@ canvas is edited. The same applies to a folder (or the project root) that has no
 |`restore(id)`|`gitApi.restore`, toast, reload log|
 |`onUncommittedChanged()`|300 ms debounce, probes HEAD with `log(1, 0)` and reloads only if HEAD moved|
 
-Diff loading is protected by a token so a slow response never overwrites a newer selection. A commit's diff is taken against its first parent (`CommitInfo.parents[0]`). A commit without parents is the root commit: `isRoot` is set and no diff is requested.
+Diff loading is protected by a token so a slow response never overwrites a newer selection. A commit's diff is taken against its first parent (`CommitInfo.parents[0]`). A commit without parents is the root commit: `isRoot` is set and no diff is requested. Branch/ref comparisons are owned by `gitTreeStore`.
 
 ### 7.5 `bookStore` (`state/book.ts`)
 
@@ -1041,33 +1039,16 @@ Layout: **Folder tree** (default 24 %) | **Canvas** (76 %), with the editor besi
 - **Bottom toolbar (`CanvasToolbar`):** `Canvas view · Write in the editor` hint; zoom `− 100 % +` (disabled at the limits), a 100 % reset and a _fit_ button.
 - **Empty states:** `Select a folder to view its canvas`; `Nothing on this canvas yet` + `+ New file`; load failure with a **Retry** button.
 
-### 11.2 Versions
+### 11.2 Git tree and version history
 
-Layout: **Commit tree** (34 %) | **Commit detail** (66 %), with a full-width **action bar** (48 px) at the bottom.
+The `GitTreeDomain` is split between a **control panel** and a repository-tree canvas. The control panel provides:
 
-#### Commit tree (`CommitTree`, `CommitNode`)
+- **Comparison:** base and target refs, swap, direct (`A..B`) or merge-base (`A...B`) comparison, merge-parent selection, and presets.
+- **Search and filters:** path search, only changed, show ignored, and rename relations.
+- **Tree navigation:** expand/collapse, expand to selection, tree/list view, and previous/next changed item.
+- **History:** a commit list, uncommitted-change selection, path-history filtering, and commit actions. Creating a version opens `CreateVersionModal`.
 
-- Header: `Version history` + current branch name.
-- **Ghost node** at the top: dashed amber circle, `Unversioned changes`, and `N files · working folder`. Clicking opens the _Create version_ modal.
-- **Commit nodes** (newest first): relative time, bold message, summary line (`3 files · +94 −32 words` once stats are loaded, or `Project created` for the root). HEAD has an accent ring and a `HEAD` chip; nodes touching the open file show a small accent dot on the left.
-- **Virtualized windowing:** fixed 84 px rows with overscan; more commits load near the bottom (`loadMore`).
-- **Interactions:** click selects; `Ctrl/Cmd+click` toggles comparison with another commit. Context menu: Open as parallel folder, Restore this version (with confirmation), Copy message, View changed files.
-- A path filter (set by _View history_) shows a chip with **Clear**.
-
-#### Commit detail (`CommitDetail`, `DiffView`)
-
-- `SELECTED VERSION` (or `Comparing two versions`) + `branch · shortHash`; large serif heading; author avatar, full date; `N files changed`, `+X words`, `−Y words`.
-- Actions: **Open as parallel folder**, **Restore this version**.
-- Tabs: **Text**, **Canvas**, **Files N**, plus a `Read-only comparison` label.
-- **Comparison base:** `This version's changes` vs `Selected version → Current file`.
-- **Text:** one `DiffView` per file — header (`path`, `+N −M`, click opens the _current_ file), dual line numbers, add/delete tinting (deletions struck through), and `··· N unchanged lines` dividers between hunks. Read-only.
-- **Canvas:** SVG ghost overlay for moved pieces (dashed = before, solid = after) plus a list of added/removed pieces and connections.
-- **Files:** list of changed files; clicking one filters the Text tab to it.
-- Clicking a file in a diff opens the **current** version in the editor. To read an old version use _Open as parallel folder_.
-
-#### Action bar (`VersionsActionBar`)
-
-`+ Create version` (primary) · sync chip (`Synchronized`, `N ahead`, `Conflicts`) · `Send` · `Receive` · `Filters` menu · `Search commits...` field.
+The canvas displays the compared repository snapshots as a navigable file tree; selecting a change opens its diff in the editor. Commit detail (`CommitDetail` and `DiffView`) is rendered in commit tabs, shows a commit against its first parent, and provides text, canvas, and file views plus restore and parallel-worktree actions. `gitTreeStore` owns ref comparisons; `versionsStore` owns commit history and parent-to-commit diffs.
 
 #### Create version modal (`CreateVersionModal`)
 

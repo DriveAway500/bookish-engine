@@ -8,7 +8,6 @@ import { onProjectClosed } from "./lifecycle";
 import { parseUnifiedDiff } from "@/lib/diff";
 
 export interface CommitStats { files: number; added: number; removed: number }
-export type DiffMode = "commit" | "current";
 export interface Filters { query: string; path: string | null }
 
 const PAGE = 50;
@@ -26,11 +25,9 @@ interface VersionsState {
   hasMore: boolean;
   page: number;
   selectedId: string | null;
-  compareId: string | null;
   diff: DiffResult | null;
   /** True when the selected commit has no parent to diff against. */
   isRoot: boolean;
-  diffMode: DiffMode;
   stats: Record<string, CommitStats>;
   filters: Filters;
   fileTouchIds: string[];
@@ -44,8 +41,6 @@ interface VersionsState {
   loadLog: (opts?: { reset?: boolean }) => Promise<void>;
   loadMore: () => Promise<void>;
   selectCommit: (id: string | null) => Promise<void>;
-  setCompare: (id: string | null) => Promise<void>;
-  setDiffMode: (m: DiffMode) => Promise<void>;
   setFilters: (patch: Partial<Filters>) => Promise<void>;
   loadFileHistory: (path: string | null) => Promise<void>;
   createCommit: (message: string, author: Author) => Promise<CommitInfo | null>;
@@ -76,28 +71,23 @@ export const useVersionsStore = create<VersionsState>()(
       };
 
       const loadDiff = async () => {
-        const { selectedId, compareId, log, diffMode } = get();
+        const { selectedId, log } = get();
         const token = ++diffToken;
         if (!selectedId) { set({ diff: null, isRoot: false, loadingDiff: false }); return; }
         const selected = log.find((c) => c.id === selectedId);
-        const idx = log.findIndex((c) => c.id === selectedId);
-        let from: string | undefined, to: string | undefined;
-        if (compareId) {
-          const ci = log.findIndex((c) => c.id === compareId);
-          [from, to] = ci > idx ? [compareId, selectedId] : [selectedId, compareId]; // older -> newer
-        } else if (diffMode === "current") { from = selectedId; to = log[0]?.id; }
-        else { from = selected?.parents[0]; to = selectedId; }
-        if (!from || !to || from === to) { set({ diff: null, isRoot: !compareId && diffMode === "commit" && (selected?.parents.length ?? 0) === 0, loadingDiff: false }); return; }
+        const from = selected?.parents[0];
+        const to = selectedId;
+        if (!from || from === to) { set({ diff: null, isRoot: (selected?.parents.length ?? 0) === 0, loadingDiff: false }); return; }
         set({ loadingDiff: true, isRoot: false });
         try {
           const diff = await gitApi.diff(from, to);
           if (token !== diffToken) return;
-          set((s) => ({ diff, loadingDiff: false, stats: !compareId && diffMode === "commit" ? { ...s.stats, [selectedId]: statsOf(diff) } : s.stats }));
+          set((s) => ({ diff, loadingDiff: false, stats: { ...s.stats, [selectedId]: statsOf(diff) } }));
         } catch (e) { if (token === diffToken) { set({ diff: null, loadingDiff: false }); fail(e, "diff"); } }
       };
 
       return {
-        log: [], hasMore: false, page: 0, selectedId: null, compareId: null, diff: null, isRoot: false, diffMode: "commit",
+        log: [], hasMore: false, page: 0, selectedId: null, diff: null, isRoot: false,
         stats: {}, filters: { query: "", path: null }, fileTouchIds: [],
         createOpen: false,
         setCreateOpen: (createOpen) => set({ createOpen }),
@@ -121,9 +111,7 @@ export const useVersionsStore = create<VersionsState>()(
           try { await get().loadLog({ reset: false }); } finally { set({ loadingMore: false }); }
         },
 
-        selectCommit: async (id) => { set({ selectedId: id, compareId: null }); await loadDiff(); },
-        setCompare: async (id) => { set({ compareId: id }); await loadDiff(); },
-        setDiffMode: async (diffMode) => { set({ diffMode }); await loadDiff(); },
+        selectCommit: async (id) => { set({ selectedId: id }); await loadDiff(); },
         setFilters: async (patch) => {
           const pathChanged = patch.path !== undefined && patch.path !== get().filters.path;
           set((s) => ({ filters: { ...s.filters, ...patch } }));
@@ -204,5 +192,5 @@ export const selectVisibleLog = (s: Pick<VersionsState, "log" | "filters">): Com
 
 onProjectClosed(() => {
   clearTimeout(headTimer);
-  useVersionsStore.setState({ log: [], hasMore: false, selectedId: null, compareId: null, diff: null, stats: {}, fileTouchIds: [], filters: { query: "", path: null } });
+  useVersionsStore.setState({ log: [], hasMore: false, selectedId: null, diff: null, stats: {}, fileTouchIds: [], filters: { query: "", path: null } });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { FolderInput, RotateCcw } from "lucide-react";
 import { useProjectStore, useVersionsStore, type CanvasDiff } from "@/state";
 import { useOpenFile, useParallelVersion } from "@/hooks";
@@ -18,7 +18,6 @@ const isJson = (path: string) => path.toLowerCase().endsWith(".json");
 
 export function CommitDetail() {
   const selectedId = useVersionsStore((s) => s.selectedId);
-  const compareId = useVersionsStore((s) => s.compareId);
   const commit = useVersionsStore((s) => s.log.find((c) => c.id === s.selectedId) ?? null);
   const diff = useVersionsStore((s) => s.diff);
   const loading = useVersionsStore((s) => s.loadingDiff);
@@ -29,13 +28,6 @@ export function CommitDetail() {
   const restore = useConfirmedRestore();
   const [tab, setTab] = useState<Tab>("text");
   const [only, setOnly] = useState<string | null>(null);
-
-  // Commit history always displays the parent-to-commit snapshot.
-  useEffect(() => {
-    if (useVersionsStore.getState().diffMode !== "commit") {
-      void useVersionsStore.getState().setDiffMode("commit");
-    }
-  }, []);
 
   const files = useMemo(() => diff?.files ?? [], [diff]);
   // Metadata under .mosaicplus remains part of Git commits, but is not shown as document content.
@@ -78,7 +70,7 @@ export function CommitDetail() {
     <section className="flex h-full min-w-0 flex-col bg-bg" aria-label="Commit detail">
       <div className="shrink-0 border-b border-border px-7 pb-5 pt-6">
         <div className="flex items-center justify-between text-[10.5px] uppercase tracking-[0.12em] text-faint">
-          <span>{compareId ? "Comparing commits" : "Commit"}</span>
+          <span>Commit</span>
           <span className="flex items-center gap-2 font-mono normal-case tracking-normal">
             {commit.parents.length > 1 && (
               <span className="rounded-full border border-border px-1.5 py-0.5 font-sans text-[10px]">Merge</span>
